@@ -1867,7 +1867,7 @@ test("PDF draft retry reuses one draft and does not upload the file again after 
   const registrations: unknown[] = [];
   let release!: () => void;
   const wait = new Promise<void>(resolve => { release = resolve; });
-  await page.route("**/rest/v1/rpc/al_save_draft", async route => {
+  await page.route("**/rest/v1/rpc/al_create_draft_once", async route => {
     drafts++;
     await wait;
     return route.fulfill({ json: {
@@ -2324,7 +2324,7 @@ test("oversized generated PDF is rejected before creating a draft", async ({ pag
   expect(bytes.byteLength).toBeLessThanOrEqual(limit);
   expect(bytes.byteLength).toBeGreaterThan(limit - 200);
   let drafts = 0;
-  await page.route("**/rest/v1/rpc/al_save_draft", route => {
+  await page.route("**/rest/v1/rpc/al_create_draft_once", route => {
     drafts++;
     return route.fulfill({ json: null });
   });
@@ -2911,4 +2911,173 @@ test('workspace owner grants and revokes case access to exactly one agreement', 
   await page.getByRole("button",{name:"Återkalla supportåtkomst"}).click();
   await expect(page.getByText("Supportåtkomsten har återkallats.")).toBeVisible();
   expect(changes).toEqual(["grant","list","revoke","list"]);
+});
+
+test("template draft creation keeps its request when the first response is lost", async ({page}) => {
+  const template={...editorTemplate,pdf_path:org+"/templates/replay.pdf"};
+  await workspace(page,[],[],[template]);
+  const {PDFDocument}=await import("pdf-lib");
+  const source=await PDFDocument.create();
+  source.addPage();
+  const bytes=Buffer.from(await source.save());
+  await page.route("**/storage/v1/object/al-documents/**",route => route.request().method()==="GET"
+    ? route.fulfill({body:bytes,contentType:"application/pdf"}) : route.fulfill({json:{Key:"stored"}}));
+  const attempts:string[]=[];
+  await page.route("**/rest/v1/rpc/al_create_draft_once",route => {
+    attempts.push(route.request().postDataJSON().p_request_id);
+    return attempts.length===1 ? route.abort("failed") : route.fulfill({json:{
+      id:editorEnvelopeId,title:"Kundavtal",organization_id:org,status:"draft",generation:1,updated_at:"2026-12-06T12:00:00Z",
+    }});
+  });
+  await page.route("**/rest/v1/rpc/al_register_document",route => route.fulfill({json:{id:editorDocId,status:"pending_scan"}}));
+  await page.getByRole("button",{name:"Mallar",exact:true}).click();
+  await page.getByRole("button",{name:"Använd mall"}).click();
+  await page.getByLabel("Avtalets namn").fill("Kundavtal");
+  await page.getByLabel("Kundnamn · sida 1").fill("Testkund");
+  const submit=page.getByRole("button",{name:"Skapa avtal med ifylld PDF"});
+  await submit.click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await submit.click();
+  await expect(page.getByRole("heading",{name:"Kundavtal"})).toBeVisible();
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toBe(attempts[0]);
+});
+
+test("workspace checklist recovers from a membership read failure",async({page})=>{
+  await workspace(page);
+  let broken=true;
+  await page.route("**/rest/v1/al_memberships?**",route=>{
+    const params=new URL(route.request().url()).searchParams;
+    if(params.get("select")!=="user_id")return route.fallback();
+    expect(params.get("limit")).toBe("2");
+    return broken?route.fulfill({status:400,json:{message:"UNAVAILABLE"}})
+      :route.fulfill({json:[{user_id:"one"},{user_id:"two"}]});
+  });
+  await page.reload();
+  await expect(page.getByText("Medlemskapet kunde inte kontrolleras.")).toBeVisible();
+  broken=false;
+  await page.getByRole("button",{name:"Kontrollera medlemskap igen"}).click();
+  await expect(page.getByText("Bjud in en kollega med rätt behörighet.")).toBeVisible();
+});
+
+test("webhook creation keeps its receipt when reloading the list fails",async({page})=>{
+  await workspace(page);
+  let saved=false;
+  await page.route("**/rest/v1/al_webhook_endpoints?**",route=>saved
+    ?route.fulfill({status:400,json:{message:"UNAVAILABLE"}})
+    :route.fulfill({json:[]}));
+  await page.route("**/v1/webhooks",route=>{
+    saved=true;
+    return route.fulfill({json:{data:{secret:"test-one-time-secret"}}});
+  });
+  await page.getByRole("button",{name:"API & integration",exact:true}).click();
+  const input=page.getByLabel("Mottagaradress (HTTPS)");
+  await input.fill("https://test.example/webhook");
+  await page.getByRole("button",{name:"Lägg till webhook"}).click();
+  await expect(input).toHaveValue("");
+  await expect(page.getByText("Ändringen sparades. Listan kunde inte uppdateras.",{exact:false})).toBeVisible();
+  await expect(page.getByText("test-one-time-secret",{exact:true})).toBeVisible();
+  await expect(page.getByRole("status").filter({hasText:"test-one-time-secret"})).toHaveCount(0);
+});
+
+test("template scan uses the same stored PDF after an interrupted upload",async({page})=>{
+  await workspace(page);
+  const {PDFDocument}=await import("pdf-lib");
+  const pdf=await PDFDocument.create();
+  pdf.addPage();
+  let uploads=0;
+  let storedPath="";
+  let scannedPath="";
+  await page.route("**/storage/v1/object/al-documents/**",route=>{
+    uploads++;
+    storedPath=new URL(route.request().url()).pathname.split("/al-documents/")[1];
+    return route.abort("failed");
+  });
+  await page.route("**/rest/v1/rpc/al_request_template_scan",route=>{
+    scannedPath=route.request().postDataJSON().p_path;
+    return route.fulfill({json:"ready"});
+  });
+  await page.route("**/rest/v1/rpc/al_save_pdf_template",route=>route.fulfill({json:{
+    ...editorTemplate,name:"Återupptagen mall",pdf_path:scannedPath,
+  }}));
+  await page.getByRole("button",{name:"Mallar",exact:true}).click();
+  await page.getByRole("button",{name:"Ny PDF-mall"}).click();
+  await page.getByLabel("Mallens PDF",{exact:true}).setInputFiles({
+    name:"Återupptagen mall.pdf",mimeType:"application/pdf",buffer:Buffer.from(await pdf.save()),
+  });
+  await page.getByRole("button",{name:"Lägg till fält"}).click();
+  const save=page.getByRole("button",{name:"Spara PDF-mall"});
+  await save.click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await save.click();
+  await expect(page.getByRole("button",{name:"Redigera Återupptagen mall"})).toBeVisible();
+  expect(uploads).toBe(1);
+  expect(scannedPath).toBe(storedPath);
+});
+
+test("agreement page failure keeps the previous page available",async({page})=>{
+  await workspace(page);
+  const rows=Array.from({length:101},(_,index)=>({
+    id:crypto.randomUUID(),title:"Avtal "+index,organization_id:org,status:"draft",
+    generation:1,updated_at:"2026-12-06T12:00:00Z",
+  }));
+  await page.route("**/rest/v1/rpc/al_list_workspace_agreements",route=>route.request().postDataJSON().p_after_id
+    ?route.fulfill({status:503,json:{message:"UNAVAILABLE"}})
+    :route.fulfill({json:rows}));
+  await page.getByRole("button",{name:"Avtal",exact:true}).click();
+  await page.getByRole("button",{name:"Nästa sida"}).click();
+  await expect(page.getByText("Avtalslistan kunde inte läsas in.",{exact:false})).toBeVisible();
+  await page.getByRole("button",{name:"Föregående sida"}).click();
+  await expect(page.getByRole("button",{name:"Öppna Avtal 0",exact:true})).toBeVisible();
+});
+
+test("contact pagination retries the failed cursor without losing the first page",async({page})=>{
+  await workspace(page);
+  const rows=Array.from({length:201},(_,i)=>({
+    id:crypto.randomUUID(),name:"Kontakt "+i,email:"contact-"+i+"@example.invalid",company:"",archived:false,
+  }));
+  let failed=false;
+  const cursors:string[]=[];
+  await page.route("**/rest/v1/rpc/al_list_workspace_contacts",route=>{
+    const args=route.request().postDataJSON();
+    if(!args.p_after_id)return route.fulfill({json:rows});
+    cursors.push(args.p_after_id);
+    if(!failed){
+      failed=true;
+      return route.fulfill({status:503,json:{message:"UNAVAILABLE"}});
+    }
+    return route.fulfill({json:[rows[200]]});
+  });
+  await page.getByRole("button",{name:"Företag & team",exact:true}).click();
+  await page.getByRole("button",{name:"Visa fler kontakter"}).click();
+  await expect(page.getByText("Kontaktregistret kunde inte läsas in.",{exact:false})).toBeVisible();
+  await page.getByRole("button",{name:"Försök igen",exact:true}).click();
+  await expect(page.getByText("Kontakt 200",{exact:true})).toBeVisible();
+  await expect(page.getByText("Kontakt 0",{exact:true})).toBeVisible();
+  expect(cursors).toEqual([rows[199].id,rows[199].id]);
+});
+
+test("visible support status closes when its grant expires",async({page})=>{
+  await workspace(page);
+  await page.clock.install();
+  await page.route("**/rest/v1/rpc/al_platform",route=>{
+    const action=route.request().postDataJSON().p_action;
+    return route.fulfill({json:action==="status"?{admin:true}:action==="list"
+      ?[{id:org,name:"Bolag med support",members:1}]
+      :{organization:{id:org,name:"Bolag med support"},members:[],agreements:[],entitlement:null,audit:[]}});
+  });
+  const now=await page.evaluate(()=>Date.now());
+  await page.route("**/rest/v1/rpc/al_read_agreement_support",route=>route.fulfill({json:{
+    id:editorEnvelopeId,title:"Avtal i supportärendet",status:"draft",
+    updatedAt:new Date(now).toISOString(),caseReference:"CASE-414",expiresAt:new Date(now+60000).toISOString(),
+  }}));
+  await page.goto("/admin");
+  await page.getByRole("button",{name:"Öppna Bolag med support"}).click();
+  await page.getByText("Avtalsstatus i supportärende",{exact:true}).click();
+  await page.getByLabel("Åtkomst-ID").fill(editorEnvelopeId);
+  await page.getByRole("button",{name:"Visa avtalsstatus"}).click();
+  await expect(page.getByText("Avtal i supportärendet",{exact:true})).toBeVisible();
+  await page.clock.fastForward(61000);
+  await expect(page.getByText("Avtal i supportärendet",{exact:true})).toHaveCount(0);
+  await expect(page.getByText("Supportåtkomsten har gått ut.",{exact:true})).toBeVisible();
 });

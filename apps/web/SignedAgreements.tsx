@@ -57,6 +57,11 @@ function VersionPriceReview({orgId,envelopeId,generation,documentIds,recipientId
  React.useEffect(()=>{
    onAccept('');
    if(autoLoad)void load();
+   else {
+    setBusy(false);
+    setQuote(null);
+    setError('');
+   }
    return ()=>{request.current++;};
  },[autoLoad]);
  if(quote?.complimentary)return <div>
@@ -96,6 +101,7 @@ export function ComplimentarySigning({orgId}:{orgId:string}){
    }catch(e){setError(displayError(e));}finally{setBusy(false);}
   }}>
    <p>{enabled?'Företaget har kostnadsfri signering.':'Företagets ordinarie signeringspris gäller.'}</p>
+   <p>Kund-API:t kräver en aktiv betald period även när signeringen i webben ingår utan kostnad.</p>
    <label>Anledning till ändrad signeringstillgång<input name="reason" required minLength={10} maxLength={500}/></label>
    <button type="submit" className="secondary" disabled={busy}>{enabled?'Ta bort kostnadsfri signering':'Ge kostnadsfri signering'}</button>
   </form>}

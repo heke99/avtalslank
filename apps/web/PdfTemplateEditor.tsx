@@ -8,7 +8,7 @@ import { PdfFieldPage, fieldOverlay, fieldPosition, type PageGeometry } from "./
 
 export type PdfTemplate = { id: string; version: number; name: string; fields: TemplateField[]; pdf_path: string };
 
-export type CreatePdfDraft = (name: string, pdf: File, onDraftCreated: (retry: () => Promise<void>) => void, isActive: () => boolean) => Promise<void>;
+export type CreatePdfDraft = (name: string, pdf: File, requestId: string, onDraftCreated: (retry: () => Promise<void>) => void, isActive: () => boolean) => Promise<void>;
 
 export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCreate, onDirty}: {
   orgId: string;
@@ -19,6 +19,8 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
   onDirty: (dirty: boolean) => void;
 }) {
   const active = useRef(true);
+  const draftRequest = useRef<{ title: string; id: string } | undefined>(undefined);
+  const pendingSource = useRef<{ file: Blob; path: string } | undefined>(undefined);
   useEffect(() => {
     active.current = true;
     return () => { active.current = false; };
@@ -102,7 +104,7 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
     const renderFields = new Map<string, TemplateField>();
     const signingFields=fields.map(field => {
       const renderId = crypto.randomUUID();
-      renderValues[renderId] = values[field.id] ?? "";
+      renderValues[renderId] = Object.hasOwn(values, field.id) ? values[field.id] : "";
       renderFields.set(renderId, field);
       const { label, type, required, page, x, y, width, height } = field;
       return { id: renderId, label, type, required, page, x, y, width, height, documentId, recipientId };
@@ -125,28 +127,42 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
     }
     if (result.bytes.byteLength > 10485760) throw Error("DOCUMENT_TOO_LARGE");
     const safeName=name.replace(/[^\p{L}\p{N}_.-]+/gu,"_").slice(0,110);
-    await onCreate(name.trim(),new File([new Uint8Array(result.bytes)],safeName+".pdf",{type:"application/pdf"}), retry => { if (active.current) setRetryUpload(() => retry); }, () => active.current);
+    if (!active.current) return;
+    const title = name.trim();
+    if (draftRequest.current?.title !== title) draftRequest.current = { title, id: crypto.randomUUID() };
+    await onCreate(title,new File([new Uint8Array(result.bytes)],safeName+".pdf",{type:"application/pdf"}), draftRequest.current.id,
+      retry => { if (active.current) setRetryUpload(() => retry); }, () => active.current);
   }
 
   async function save(pdf:Blob){
-    let path=uploadedPath;
-    if(!path){
-      path=orgId+"/templates/"+crypto.randomUUID()+".pdf";
+    const previous = pendingSource.current?.file === pdf ? pendingSource.current : undefined;
+    const path = uploadedPath ?? previous?.path ?? orgId+"/templates/"+crypto.randomUUID()+".pdf";
+    const request = { p_org: orgId, p_path: path, p_sha256: await sha256Hex(new Uint8Array(await pdf.arrayBuffer())), p_byte_size: pdf.size };
+    if (!active.current) return;
+    let scan: string | undefined;
+    if (previous && !uploadedPath) {
+      try { scan = await rpc<string>("al_request_template_scan", request); }
+      catch (reason) { if ((reason as Error).message !== "UPLOAD_NOT_FOUND") throw reason; }
+    }
+    if (!uploadedPath && scan === undefined) {
+      if (!active.current) return;
+      pendingSource.current = { file: pdf, path };
       const {error}=await bounded(supabase.storage.from("al-documents").upload(path,pdf,{contentType:"application/pdf",upsert:false}));
       if(error)throw error;
-      setUploadedPath(path);
     }
-    const request = { p_org: orgId, p_path: path, p_sha256: await sha256Hex(new Uint8Array(await pdf.arrayBuffer())), p_byte_size: pdf.size };
-    let scan = await rpc<string>("al_request_template_scan", request);
+    if (!active.current) return;
+    setUploadedPath(path);
+    scan ??= await rpc<string>("al_request_template_scan", request);
     for (let attempt = 0; active.current && (scan === "pending" || scan === "running") && attempt < 30; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 1000));
+      if (!active.current) return;
       scan = await rpc<string>("al_request_template_scan", request);
     }
     if (!active.current) return;
     if (scan === "rejected") throw Error("TEMPLATE_SCAN_REJECTED");
     if (scan !== "ready") throw Error("DOCUMENT_SCAN_REQUIRED");
     const saved = await rpc<PdfTemplate>("al_save_pdf_template",{p_org:orgId,p_name:name.trim(),p_fields:fields,p_path:path,p_id:template?.id??null,p_version:template?.version??null});
-    onSaved(saved);
+    if (active.current) onSaved(saved);
   }
 
   function useReplacement(file: File, count: number) {
@@ -232,14 +248,15 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
       }}>
         <PdfFieldPage source={source} page={page} onRendered={setGeometry}/>
         {geometry&&fields.filter(field=>field.page===page).map(field=>{
-          const shown = useTemplate ? values[field.id] : field.label;
+          const entered = Object.hasOwn(values, field.id) ? values[field.id] : "";
+          const shown = useTemplate ? entered : field.label;
           if (useTemplate && !shown?.trim()) return null;
           return useTemplate
             ? <span key={field.id} className="placed-field" style={fieldOverlay(field,geometry)}>{shown}</span>
             : <button key={field.id} type="button" className={"placed-field"+(field.id===selected?" selected":"")} style={fieldOverlay(field,geometry)} aria-pressed={field.id===selected} onClick={()=>setSelected(field.id)}>{shown}</button>;
         })}
       </div>
-      {!useTemplate&&activeField&&<fieldset className="operation-form">
+      {!useTemplate&&activeField&&<fieldset className="operation-form" disabled={busy}>
         <legend>Valt fält</legend>
         <label>Fältnamn<input required maxLength={120} value={activeField.label} onChange={event=>changeField(activeField.id,{label:event.target.value})}/></label>
         <label>Flytta fält till sida<select value={activeField.page} disabled={busy} onChange={event => {
@@ -262,7 +279,7 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
         <input type={field.type==="date"?"date":"text"} maxLength={500} required={field.required} disabled={busy || !!retryUpload}
           id={`pdf-template-value-${index}`} aria-invalid={fieldError?.id === field.id || undefined}
           aria-describedby={fieldError?.id === field.id ? `pdf-template-error-${index}` : undefined}
-          value={values[field.id]??""} onFocus={() => {
+          value={Object.hasOwn(values, field.id) ? values[field.id] : ""} onFocus={() => {
             if (page !== field.page) { setGeometry(undefined); setPage(field.page); }
           }} onChange={event=>{
             if (fieldError?.id === field.id) setFieldError(undefined);
