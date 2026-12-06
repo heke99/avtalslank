@@ -1591,6 +1591,11 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         assert.equal(await sha256Hex(new Uint8Array(await (signerArchive as Response).arrayBuffer())),await sha256Hex(archive));
         assert.equal(archive[0], 0x50);
         assert.equal(archive[1], 0x4b);
+        await db.exec("reset role");
+        await db.query("update al_private.signing_links set expires_at=now()-interval '1 minute' where envelope_id=$1 and recipient_id=$2", [envelope.id, recipient.id]);
+        await service();
+        const completedView: any = await signer("view");
+        assert.ok(Date.parse(completedView.data.downloadUntil) > Date.parse(completedView.data.expiresAt));
         const recipientFinal = await signer("final", { documentId });
         assert.ok(recipientFinal instanceof Response);
         assert.equal(
@@ -1602,6 +1607,7 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
           2,
         );
         await db.exec("reset role");
+        await db.query("update al_private.signing_links set expires_at=$3 where envelope_id=$1 and recipient_id=$2", [envelope.id, recipient.id, view.data.expiresAt]);
         const originalEvidence=(await one("select signer_evidence as ev from al_private.signing_links where envelope_id=$1 and recipient_id=$2",[envelope.id,recipient.id])).ev;
         assert.equal(originalEvidence.personalNumber,"199001010017");assert.match(originalEvidence.signingHash,/^[a-f0-9]{64}$/);
         await service();const replay=await signer("decide",{decision});assert.equal((replay as any).data.status,"signed");
