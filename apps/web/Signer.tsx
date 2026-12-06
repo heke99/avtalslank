@@ -37,6 +37,7 @@ export default function Signer() {
     [reason, setReason] = useState(""),
     [declining, setDeclining] = useState(false),
     [preview, setPreview] = useState<{ url: string; name: string } | null>(null),
+    [downloadError, setDownloadError] = useState<{ id: string; message: string } | null>(null),
     [openingDocument, setOpeningDocument] = useState<string | null>(null),
     [documentError, setDocumentError] = useState<{ id: string; message: string } | null>(null),
     [seen, setSeen] = useState<string[]>([]);
@@ -187,6 +188,7 @@ export default function Signer() {
   }
   async function downloadFinal(documentId: string) {
     setBusy(true);
+    setDownloadError(null);
     try {
       const r = await request(documentId === "evidence" ? "evidence" : "final", { documentId });
       const url = URL.createObjectURL(await r.blob());
@@ -196,7 +198,7 @@ export default function Signer() {
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
-      showError(e);
+      setDownloadError({ id: documentId, message: friendlyError((e as Error).message) });
     } finally {
       setBusy(false);
     }
@@ -240,15 +242,18 @@ export default function Signer() {
                   <div className="operation-tools">
                     <h2>Avtalet är färdigt</h2><p>Hämta slutdokumentet eller bevisarkivet. En bekräftelse skickas också via e-post.</p>
                     <button className="secondary" disabled={busy} onClick={()=>downloadFinal("evidence")}>Hämta bevisarkiv</button>
+                    {downloadError?.id === "evidence" && <p role="alert">{downloadError.message}</p>}
                     {data.documents.map((doc) => (
+                      <React.Fragment key={doc.id}>
                       <button
                         className="secondary"
                         disabled={busy}
-                        key={doc.id}
                         onClick={() => downloadFinal(doc.id)}
                       >
                         Hämta signerat {doc.name}
                       </button>
+                      {downloadError?.id === doc.id && <p role="alert">{downloadError.message}</p>}
+                      </React.Fragment>
                     ))}
                   </div>
                 )}
