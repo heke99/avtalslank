@@ -2910,6 +2910,7 @@ test('workspace owner grants and revokes case access to exactly one agreement', 
   await expect(page.getByText("Åtkomst-ID "+grantId)).toBeVisible();
   await page.getByRole("button",{name:"Återkalla supportåtkomst"}).click();
   await expect(page.getByText("Supportåtkomsten har återkallats.")).toBeVisible();
+  await expect(page.getByRole("button",{name:"Hämta senaste supportåtkomster"})).toBeEnabled();
   expect(changes).toEqual(["grant","list","revoke","list"]);
 });
 
