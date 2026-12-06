@@ -3,7 +3,7 @@ import {ContactTransfer} from "./ContactTransfer";
 import {TeamInvitations} from "./AccountOperations";
 import {activityLabel} from "../../packages/domain/src/activity";
 import React, { useEffect, useState } from "react";
-import { supabase, rpc } from "./client";
+import { supabase, rpc, displayError } from "./client";
 import {
   documentProcessingFailed,
   methodLabels,
@@ -388,16 +388,17 @@ export function ContactPicker({
     </div>
   );
 }
+type WorkspaceOrganization = { id: string; name: string; registration_number: string | null };
 export function WorkspaceOperations({
   orgId,
   action,
   busy,
-  reload,
+  onOrganizationSaved,
 }: {
   orgId: string;
   action: Action;
   busy: boolean;
-  reload: () => Promise<void>;
+  onOrganizationSaved: (org: WorkspaceOrganization) => void;
 }) {
   const [tab, setTab] = useState("contacts"),
     [activitySearch,setActivitySearch]=useState(""),
@@ -406,33 +407,40 @@ export function WorkspaceOperations({
     [events, setEvents] = useState<Activity[]>([]),
     [summary, setSummary] = useState<any>(null),
     [activityMore,setActivityMore]=useState(true),
-    [org, setOrg] = useState<any>(null),
+    [activityLoaded, setActivityLoaded] = useState(false),
+    [contactError, setContactError] = useState(""),
+    [org, setOrg] = useState<WorkspaceOrganization | null>(null),
     [userId, setUserId] = useState(""),
     [edit, setEdit] = useState<Contact | null>(null),
     [showArchived, setShowArchived] = useState(false),
     [search, setSearch] = useState(""),
     [month, setMonth] = useState(() => new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Stockholm",year:"numeric",month:"2-digit"}).format(new Date()));
-  async function load() {
-    const [c, m, o, u] = await bounded(Promise.all([
-      supabase
-        .from("al_contacts")
-        .select("*")
-        .eq("organization_id", orgId)
-        .order("name")
-        .limit(500),
+  async function loadContacts() {
+    try {
+      const result = await bounded(supabase.from("al_contacts").select("*")
+        .eq("organization_id", orgId).order("name").limit(500));
+      if (result.error) throw result.error;
+      setContacts(result.data ?? []);
+      setContactError("");
+    } catch (error) {
+      setContactError(displayError(error));
+    }
+  }
+  async function loadAccess() {
+    const [membership, organization, user] = await bounded(Promise.all([
       supabase.from("al_memberships").select("*").eq("organization_id", orgId),
       supabase.from("al_organizations").select("*").eq("id", orgId).single(),
       supabase.auth.getUser(),
     ]));
-    if (c.error || m.error || o.error || u.error)
-      throw c.error || m.error || o.error || u.error;
-    setContacts(c.data ?? []);
-    setMembers(m.data ?? []);
-    setOrg(o.data);
-    setUserId(u.data.user?.id ?? "");
+    if (membership.error || organization.error || user.error)
+      throw membership.error || organization.error || user.error;
+    setMembers(membership.data ?? []);
+    setOrg(organization.data);
+    setUserId(user.data.user?.id ?? "");
   }
   useEffect(() => {
-    action(load);
+    void loadContacts();
+    void action(loadAccess);
     setEvents([]);
     setSummary(null);
     setEdit(null);
@@ -450,6 +458,18 @@ export function WorkspaceOperations({
     });
     setEvents(more ? [...events, ...data] : data);
     setActivityMore(data.length===50);
+    setActivityLoaded(true);
+  }
+  const tabs = [
+    ["contacts", "Kontakter"],
+    ["team", "Team"],
+    ["profile", "Företagsprofil"],
+    ["activity", "Aktivitetslogg"],
+    ["usage", "Användning"],
+  ];
+  function openTab(id: string) {
+    setTab(id);
+    if (id === "activity" && !activityLoaded && !busy) void action(() => activity());
   }
   const visibleContacts=contacts.filter(c=>c.archived===showArchived&&[c.name,c.email,c.company].join(' ').toLocaleLowerCase('sv').includes(search.trim().toLocaleLowerCase('sv')));
   const visibleEvents=events.filter(e=>(activityLabel(e.kind)+' '+e.kind).toLocaleLowerCase('sv').includes(activitySearch.trim().toLocaleLowerCase('sv')));
@@ -466,29 +486,39 @@ export function WorkspaceOperations({
         role="tablist"
         aria-label="Företagets arbetsyta"
       >
-        {[
-          ["contacts", "Kontakter"],
-          ["team", "Team"],
-          ["profile", "Företagsprofil"],
-          ["activity", "Aktivitetslogg"],
-          ["usage", "Användning"],
-        ].map(([id, label]) => (
+        {tabs.map(([id, label], index) => (
           <button
+            type="button"
+            id={`workspace-tab-${id}`}
             role="tab"
             aria-selected={tab === id}
+            aria-controls={`workspace-panel-${id}`}
+            tabIndex={tab === id ? 0 : -1}
             className={tab === id ? "primary" : "secondary"}
             key={id}
-            onClick={() => {
-              setTab(id);
-              if (id === "activity") action(() => activity());
+            onClick={() => openTab(id)}
+            onKeyDown={event => {
+              const last = tabs.length - 1;
+              const nextIndex = event.key === "ArrowLeft" ? (index + last) % tabs.length
+                : event.key === "ArrowRight" ? (index + 1) % tabs.length
+                : event.key === "Home" ? 0
+                : event.key === "End" ? last
+                : undefined;
+              if (nextIndex === undefined) return;
+              event.preventDefault();
+              const nextId = tabs[nextIndex][0];
+              openTab(nextId);
+              document.getElementById(`workspace-tab-${nextId}`)?.focus();
             }}
           >
             {label}
           </button>
         ))}
       </div>
-      {tab === "contacts" && (
-        <>
+      <div role="tabpanel" id="workspace-panel-contacts" aria-labelledby="workspace-tab-contacts" hidden={tab !== "contacts"}>
+          {contactError && <p role="alert">Kontaktregistret kunde inte läsas in. {contactError}
+            <button type="button" className="secondary" onClick={() => void loadContacts()}>Försök igen</button>
+          </p>}
           <div className="two-columns">
             <label>
               Sök kontakt
@@ -509,7 +539,7 @@ export function WorkspaceOperations({
             </label>
           </div>
           <p className="muted">Visar upp till 500 kontakter.</p>
-          <ContactTransfer key={orgId} orgId={orgId} writable={writable} visible={visibleContacts} onImported={load}/>
+          <ContactTransfer key={orgId} orgId={orgId} writable={writable} visible={visibleContacts} onImported={loadContacts}/>
           {search.trim() && visibleContacts.length === 0 && <p role="status">Inga kontakter matchar sökningen.</p>}
           {visibleContacts
             .map((c) => (
@@ -543,7 +573,7 @@ export function WorkspaceOperations({
                             p_company: c.company,
                             p_archived: !c.archived,
                           });
-                          await load();
+                          await loadContacts();
                         })
                       }
                     >
@@ -573,7 +603,7 @@ export function WorkspaceOperations({
                   });
                   setEdit(null);
                   form.reset();
-                  await load();
+                  await loadContacts();
                 });
               }}
             >
@@ -622,8 +652,9 @@ export function WorkspaceOperations({
               )}
             </form>
           )}
-        </>
-      )}
+      </div>
+      {tab !== "contacts" && (
+      <div role="tabpanel" id={`workspace-panel-${tab}`} aria-labelledby={`workspace-tab-${tab}`}>
       {tab === "team" && (
         <>
           <p>
@@ -645,7 +676,7 @@ export function WorkspaceOperations({
                     p_role: f.get("role"),
                     p_active: f.get("active") === "on",
                   });
-                  await load();
+                  await loadAccess();
                 });
               }}
             >
@@ -698,13 +729,13 @@ export function WorkspaceOperations({
             e.preventDefault();
             const f = new FormData(e.currentTarget);
             action(async () => {
-              await rpc("al_update_organization", {
+              const saved = await rpc<WorkspaceOrganization>("al_update_organization", {
                 p_org: orgId,
                 p_name: f.get("name"),
                 p_registration_number: f.get("registration"),
               });
-              await load();
-              await reload();
+              setOrg(saved);
+              onOrganizationSaved(saved);
             });
           }}
         >
@@ -840,6 +871,8 @@ export function WorkspaceOperations({
             </div>
           )}
         </>
+      )}
+      </div>
       )}
     </section>
   );
