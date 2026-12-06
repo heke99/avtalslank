@@ -130,6 +130,7 @@ async function workspace(page: Page, initialEnvelopes:Array<Record<string,unknow
     }
     else if (path.endsWith("/al_recipients")) value = recipients;
     else if (path.endsWith("/al_templates")) value = templates;
+    else if (path.endsWith("/al_request_template_scan")) value = "ready";
     else if (path.endsWith("/al_documents")) value = initialDocuments;
     else if (
       path.endsWith("/al_events") ||
@@ -147,7 +148,7 @@ async function workspace(page: Page, initialEnvelopes:Array<Record<string,unknow
           reason: "Verifiering återstår.",
         }),
       );
-    else if (path.endsWith("/al_save_draft")) {
+    else if (path.endsWith("/al_save_draft") || path.endsWith("/al_create_draft_once")) {
       const b = req.postDataJSON();
       value = {
         id: "33333333-3333-4333-8333-333333333333",
@@ -1154,7 +1155,7 @@ test('price offer from the previous workspace disappears while the new offer loa
 
 test('unanswered draft mutation releases the form without automatically resubmitting',async({page})=>{
  await workspace(page);await page.clock.install();let submissions=0;
- await page.route('**/rest/v1/rpc/al_save_draft',r=>{submissions++;return new Promise<void>(()=>{});});
+ await page.route('**/rest/v1/rpc/al_create_draft_once',r=>{submissions++;return new Promise<void>(()=>{});});
  await page.getByRole('button',{name:'Nytt avtal',exact:true}).click();await page.getByLabel('Avtalets namn').fill('Obesvarat utkast');await page.getByRole('button',{name:'Skapa avtal',exact:true}).click();await expect.poll(()=>submissions).toBe(1);await page.clock.fastForward(13000);await expect(page.getByRole('alert')).toContainText('Kontrollera resultatet innan du försöker igen');await expect(page.getByRole('button',{name:'Skapa avtal',exact:true})).toBeEnabled();await page.clock.fastForward(30000);expect(submissions).toBe(1);await expect(page.getByLabel('Avtalets namn')).toHaveValue('Obesvarat utkast');
 });
 
@@ -1843,7 +1844,12 @@ test("PDF draft retry reuses one draft and does not upload the file again after 
     } });
   });
   await page.route("**/storage/v1/object/al-documents/**", route => {
-    if (route.request().method() === "GET") return route.fulfill({ body: bytes, contentType: "application/pdf" });
+    if (route.request().method() === "GET") {
+      const path = new URL(route.request().url()).pathname;
+      return path.endsWith(template.pdf_path)
+        ? route.fulfill({ body: bytes, contentType: "application/pdf" })
+        : route.fulfill({ status: 404, json: { message: "Object not found" } });
+    }
     uploads++;
     return uploads === 1 ? route.fulfill({ status: 400, json: { message: "UPLOAD_FAILED" } })
       : route.fulfill({ json: { Key: "stored" } });
@@ -2511,6 +2517,11 @@ test("mobile review gates sending during a signing outage and recovers after ref
   ready = true;
   await page.getByRole("button", { name: "Kontrollera signeringstjänsten igen" }).click();
   await expect(page.getByRole("button", { name: "Skicka för signering" })).toBeEnabled();
+  await page.getByRole("button", { name: /Uppgifter/ }).click();
+  await page.getByLabel("Avtalets namn").fill("Osparat avtalsnamn");
+  await review.click();
+  await expect(page.getByRole("button", { name: "Skicka för signering" })).toBeDisabled();
+  await expect(page.getByText("Spara ändringarna under Uppgifter innan du skickar avtalet.")).toBeVisible();
 });
 
 test("month report keeps today's payment status out of historical usage", async ({ page }) => {
@@ -2632,4 +2643,73 @@ test("settings show a confirmed payment period from the backend", async ({ page 
   await page.getByRole("button", { name: "Inställningar", exact: true }).click();
   await expect(page.getByText("Aktiv betalperiod", { exact: true })).toBeVisible();
   await expect(page.getByText("Ingen betalning aktiverad", { exact: true })).toHaveCount(0);
+});
+
+test("an uncertain upload retry verifies and registers the same stored PDF", async ({ page }) => {
+  const draft = { id: editorEnvelopeId, organization_id: org, title: "Återupptagen PDF", status: "draft", generation: 1, updated_at: "2026-12-03T10:00:00Z" };
+  await workspace(page, [draft]);
+  const { PDFDocument } = await import("pdf-lib");
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const bytes = Buffer.from(await pdf.save());
+  let post = 0;
+  let storedPath = "";
+  await page.route("**/storage/v1/object/al-documents/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === "POST") {
+      post++;
+      storedPath = path;
+      return route.abort();
+    }
+    expect(path).toBe(storedPath);
+    return route.fulfill({ contentType:"application/pdf", body: bytes });
+  });
+  await page.route("**/rest/v1/rpc/al_register_document", route => {
+    const body = route.request().postDataJSON();
+    expect(storedPath).toContain(body.p_id);
+    return route.fulfill({ json: {id:body.p_id,name:body.p_name,byte_size:body.p_byte_size,status:"pending_scan"} });
+  });
+  await page.getByRole("button", {name:"Öppna Återupptagen PDF"}).click();
+  const input = page.getByLabel("Ladda upp PDF");
+  const fixture = {name:"Bilaga.pdf",mimeType:"application/pdf",buffer:bytes};
+  await input.setInputFiles(fixture);
+  await expect(page.getByRole("alert")).toBeVisible();
+  expect(post).toBe(1);
+  await input.setInputFiles(fixture);
+  await expect(page.getByText("Bilaga.pdf",{exact:true})).toBeVisible();
+  expect(post).toBe(1);
+});
+
+test("an unanswered draft creation uses the same reference on retry", async ({ page }) => {
+  await workspace(page);
+  const requests: string[] = [];
+  await page.route("**/rest/v1/rpc/al_create_draft_once", route => {
+    const body = route.request().postDataJSON();
+    requests.push(body.p_request_id);
+    if (requests.length === 1) return route.abort();
+    return route.fulfill({ json: { id:editorEnvelopeId,title:body.p_title,organization_id:org,
+      status:"draft",generation:1,message:"",sequential:false,expires_days:14,updated_at:"2026-12-03T10:00:00Z" } });
+  });
+  await page.getByRole("button", {name:"Nytt avtal",exact:true}).click();
+  await page.getByLabel("Avtalets namn").fill("Precis ett utkast");
+  await page.getByRole("button", {name:"Skapa avtal"}).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await page.getByRole("button", {name:"Skapa avtal"}).click();
+  await expect(page.getByRole("heading", {name:"Precis ett utkast"})).toBeVisible();
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toBe(requests[1]);
+});
+
+test("Escape keeps unsaved field template changes when dismissal is declined", async ({ page }) => {
+  await workspace(page, [], [], [editorTemplate]);
+  await page.getByRole("button", {name:"Mallar",exact:true}).click();
+  await page.locator(".template-row").first().click();
+  await page.getByLabel("Mallnamn").fill("Osparat mallnamn");
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByLabel("Mallnamn")).toHaveValue("Osparat mallnamn");
+  page.once("dialog", dialog => dialog.accept());
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });

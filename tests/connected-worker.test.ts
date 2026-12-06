@@ -105,3 +105,20 @@ test("email timeout persists reconciliation, accepted is separate from delivered
   assert.equal(outcomes.at(-1).status, "accepted");
   assert.equal(outcomes.at(-1).reference, "provider-id");
 });
+
+test("the public signing endpoint accepts a form with 130 individually valid long answers", async () => {
+  const { publicSigning } = await import("../supabase/functions/avtalslank-api/connected.ts");
+  const values = Object.fromEntries(Array.from({ length: 130 }, () => [crypto.randomUUID(), "Å".repeat(100)]));
+  const decision = { intent: "approve", identity: {name:"Test Mottagare",personalNumber:"199001010017"},
+    documentSetHash: "a".repeat(64), consent: true, consentVersion: "email-approval-v1", values };
+  const path = "/v1/signer/decide";
+  const request = new Request("https://avtalslank.test"+path, {method:"POST",
+    body:JSON.stringify({token:"f".repeat(64),decision})});
+  const client: any = { rpc: async (method: string, args: any) => {
+    if (method === "al_signer_command") return {data:{recipient:{status:"pending"},fields:[]},error:null};
+    assert.equal(method,"al_signer_decide");
+    assert.deepEqual(args.p_payload.values,values);
+    return {data:{status:"signed"},error:null};
+  }};
+  assert.deepEqual(await publicSigning(request,path,client),{data:{status:"signed"}});
+});

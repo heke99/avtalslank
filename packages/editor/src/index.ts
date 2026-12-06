@@ -1,3 +1,4 @@
+import { assertSeparatedFields } from "../../signing/src/field-layout";
 import { validateFields, type TemplateField } from '../../domain/src/index';
 export type Field = {
     id: string;
@@ -29,8 +30,10 @@ export function validateTemplateFields(fields: TemplateField[]) { try {
     if (!fields.length || fields.some(f=>f.type==="signature")) throw Error();
     if (fields.length > 200 || fields.some(f => f.label.trim().length > 120 || f.recipientRole.trim().length > 120 || typeof f.required !== 'boolean'))
         throw Error();
+    assertSeparatedFields(fields, (left, right) => left.recipientRole !== right.recipientRole);
 }
-catch {
+catch (error) {
+    if (error instanceof Error && error.message === 'FIELD_OVERLAP') throw error;
     throw Error('INVALID_TEMPLATE_LAYOUT');
 } }
 export function templateRoles(template: FieldTemplate) { return [...new Set(template.fields.map(f => String(f.recipientRole ?? '').trim()))]; }
@@ -50,6 +53,7 @@ export function validateEditorFields(fields: Field[], documents: EditorDocument[
         if (![f.x, f.y, f.width, f.height].every(Number.isFinite) || f.x < 0 || f.y < 0 || f.width <= 0 || f.height <= 0 || f.x + f.width > 1 || f.y + f.height > 1)
             throw Error('FIELD_OUTSIDE_PAGE');
     }
+    assertSeparatedFields(fields, (left, right) => left.documentId === right.documentId && left.recipientId !== right.recipientId);
     return fields;
 }
 export function applyTemplate(template: FieldTemplate, doc: EditorDocument, mapping: Record<string, string>, recipients: {
@@ -68,6 +72,7 @@ export function applyTemplate(template: FieldTemplate, doc: EditorDocument, mapp
     const result = [...existing, ...copied];
     if (result.length > 200)
         throw Error('FIELD_LIMIT');
+    assertSeparatedFields(result, (left, right) => left.documentId === right.documentId && left.recipientId !== right.recipientId);
     if (new Set(result.map(f => f.id)).size !== result.length)
         throw Error('INVALID_FIELDS');
     return result;

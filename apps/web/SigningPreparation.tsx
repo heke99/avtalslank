@@ -1,3 +1,4 @@
+import { fieldsOverlap } from "../../packages/signing/src/field-layout";
 import { evidencePackageName } from "../../packages/signing/src/download-name";
 import { createPdfPreviewCache, PdfFieldPage, fieldOverlay, fieldPosition, type PageGeometry } from "./PdfFieldPage";
 import {currentSession} from "./session";
@@ -66,6 +67,11 @@ export function SigningPreparation({
   const previewDoc = readyDocuments.find(doc => doc.id === previewId) ?? readyDocuments[0];
   const pageFields = fields.filter(field => field.documentId === previewDoc?.id && field.page === page);
   const activeField = pageFields.find(field => field.id === selected);
+  const overlapping = new Set(fields.filter(left => fields.some(right =>
+    left.documentId === right.documentId && left.page === right.page && left.recipientId !== right.recipientId &&
+    fieldsOverlap(left, right),
+  )).map(field => field.id));
+
   const canPlace = Boolean(activeField && geometry && !locked && !busy);
   useEffect(() => { setGeometry(undefined); }, [previewDoc?.id]);
   const dirty=loaded&&JSON.stringify(fields)!==saved;
@@ -125,6 +131,7 @@ export function SigningPreparation({
         }
         setNotice('Fält från '+name+' (version '+version+') har lagts in. Spara dokumentfälten för att behålla dem.');}}/>}
       {notice&&<p role="status">{notice}</p>}
+      {overlapping.size > 0 && <p className="alert" role="alert">{displayError(Error("FIELD_OVERLAP"))}</p>}
       {dirty&&<p className="muted">Dokumentfälten har osparade ändringar.</p>}
       {readyDocuments.length === 0 && <p>{documents.some(doc => ["pending_scan", "scanning"].includes(doc.status))
         ? "Dokumentkontrollen pågår. Fält kan läggas till när en PDF har godkänts."
@@ -176,7 +183,8 @@ export function SigningPreparation({
           <PdfFieldPage key={previewDoc.id} path={previewDoc.storage_path} page={page} onRendered={setGeometry} cache={previewCache} />
           {geometry && pageFields.map(f => (
             <button key={f.id} type="button" disabled={locked || busy} aria-pressed={selected === f.id}
-              className={"placed-field" + (selected === f.id ? " selected" : "")}
+              aria-invalid={overlapping.has(f.id) || undefined}
+              className={"placed-field" + (selected === f.id ? " selected" : "") + (overlapping.has(f.id) ? " invalid-field" : "")}
               style={fieldOverlay(f, geometry)} onClick={event => { event.stopPropagation(); setSelected(f.id); }}>
               {f.label}
             </button>

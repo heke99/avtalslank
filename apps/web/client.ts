@@ -38,6 +38,7 @@ export const friendlyError = (message: string) =>
     TEMPLATE_SIGNATURE_FIELD: "Den här mallen innehåller underskriftsfält. Använd en mall med text- och datumfält för dokumentinmatning. Signeringsmetod väljs separat för mottagaren.",
     ROLE_MAPPING_REQUIRED: "Välj en mottagare för varje roll i fältmallen.",
     INVALID_FIELDS: "Kontrollera fältens etiketter, typer och obligatoriska värden.",
+    FIELD_OVERLAP: "Fält för olika mottagare överlappar. Flytta ett av fälten på PDF-sidan.",
     FIELD_OUTSIDE_PAGE: "Ett fält ligger utanför sidan. Kontrollera placering, bredd och höjd.",
     KEY_ROTATION_PENDING: "Ett nyckelbyte är redan påbörjat. Bekräfta det eller återkalla ersättningsnyckeln.",
     KEY_ROTATION_NOT_FOUND: "Det finns inget påbörjat byte för nyckeln.",
@@ -81,6 +82,8 @@ export const friendlyError = (message: string) =>
     VERSION_CONFLICT: "Uppgifterna har ändrats. Hämta den senaste versionen innan du sparar.",
     DOCUMENT_SCAN_NOT_RETRYABLE: "Det går inte att starta om den här dokumentkontrollen.",
     SIGNED_PDF_UNSUPPORTED: "Dokumentet innehåller en befintlig PDF-signatur. Ladda upp en osignerad kopia.",
+    TEMPLATE_SCAN_REJECTED: "Mallens PDF godkändes inte. Välj en annan fil.",
+    TEMPLATE_PDF_EDITOR_REQUIRED: "Öppna mallen i PDF-redigeraren för att ändra den.",
     DOCUMENT_SCAN_REQUIRED: "Dokumentkontrollen är inte klar ännu.",
     SIGNING_METHOD_NOT_READY:
       "Metoden är inte tillgänglig för ditt företag. Välj en annan metod eller kontakta support.",

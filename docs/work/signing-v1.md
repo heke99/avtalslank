@@ -41,7 +41,7 @@ Ten further behaviors implemented in this integration: (1) sequential invitation
 - Webhook DNS resolution is IPv4-only and validated before the pinned HTTPS socket; redirects are not followed. IPv6-only endpoints are not supported in this version.
 - Final PDFs include an email-approval receipt; no claim of a qualified signature or independent PDF cryptographic seal. Signed data and original/final hashes are preserved in the evidence archive.
 - PDF field placement has numeric normalized coordinates and an approximate preview overlay, not a pixel-exact PDF.js canvas. No drawn-signature field is enabled.
-- Limits: individual originals 10 MiB, 100 pages, at most 20 originals and 50 MiB aggregate at send, 200 fields, 50 recipients, 16 KiB public signing request and 64 KiB ordinary JSON requests.
+- Limits: individual originals 10 MiB, 100 pages, at most 20 originals and 50 MiB aggregate at send, 200 fields, 50 recipients, 16 KiB for non-decision signer requests and 640 KiB for encoded decisions public signing request and 64 KiB ordinary JSON requests.
 - Sending remains disabled unless capability, dedicated shared link key, verified email sender and fresh configured worker all exist. BankID/Freja/drawn methods stay disabled. Billing stays unconfigured.
 
 ### Evidence and delivery status
@@ -245,3 +245,16 @@ Tillämpa de tre databasmigreringarna före uppdatering av webben och API:t.
 | AL-30, AL-31, AL-33, AL-35 | Befintlig rättning verifierad för tariffbyte till noll, paketspärr i admintalet, svensk månadsgräns för användning och köad synk vid arkivering. Leverantörssynk ligger kvar spärrad tills leverantören är konfigurerad. |
 
 Tillämpa de två databasmigreringarna före webb och Edge. Workern kan rullas ut från samma revision.
+
+### Trettonde omgången
+
+| Fynd | Rättning och prov |
+| --- | --- |
+| 3DEC-34, 3DEC-48, 3DEC-49 | Återförsök återanvänder filreferens, fältsparning eller utkastreferens. Ett avbrutet uppladdningssvar kan återhämta redan lagrade bytes. En ändrad begäran med samma referens avvisas. |
+| 3DEC-53 | Granskningspris och fryst underlag läses från samma ögonblicksbild utan skrivlås på avtalsraden. Utskicket behåller låsen. PostgreSQL-provet kontrollerar låstyperna. |
+| 3DEC-01, 3DEC-16, AL-17 | Fält för olika mottagare får inte överlappa. Fältförhandsvisning och PDF-rendering använder sidans ursprung, beskärning och synliga gränser. Databas- och renderingsprov täcker synliga ytor, rotation och för bred text. |
+| 3DEC-17, AL-22 | Beslutets storleksgräns rymmer svar för samtliga 200 fält i webbformuläret. API-provet skickar 130 längre svar. |
+| 3DEC-02, 3DEC-36, 3DEC-37, 3DEC-38 | Mallens PDF skannas före registrering och delning. Sparningen använder verifierat sidantal och återger tidigare sparad version vid identiskt omförsök. PDF-mallar ändras via PDF-redigerarens kontrakt. |
+| AL-28, AL-41 | Prov förhindrar utskick med osparade avtalsuppgifter. Escape och navigering frågar innan osparat mallarbete kastas. |
+
+De fem migrationsfilerna tillämpas före ny webb, Edge och worker. Dokumentkontrollen återanvänder befintliga PDF- och scannerprov. PDF-mallens verifierade fil lagras privat.

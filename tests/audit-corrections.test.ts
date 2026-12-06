@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {contactTransferFiles,inspectContactRows,parseContactCsv} from "../packages/contacts/src/index.ts";
 import {parseEnvelopeQuery} from "../packages/http/src/index.ts";
-import {signingDecisionFits} from "../packages/signing/src/decision.ts";
+import {maxSigningDecisionBytes,signingDecisionFits} from "../packages/signing/src/decision.ts";
 
 test("contact transfer splits large exports and preserves previously escaped values",()=>{
   const rows=Array.from({length:201},(_,i)=>({name:"- Contact "+i,email:"+team"+i+"@example.invalid",company:"'Original company"}));
@@ -16,6 +16,8 @@ test("contact transfer splits large exports and preserves previously escaped val
 
 test("finalizing is a valid API filter and decision caps are based on UTF-8 bytes",()=>{
   assert.equal(parseEnvelopeQuery(new URLSearchParams("status=finalizing")).status,"finalizing");
-  assert.ok(signingDecisionFits({answer:"Å".repeat(2000)}));
-  assert.ok(!signingDecisionFits({answer:"李".repeat(4000)}));
+  const answers = Object.fromEntries(Array.from({ length: 200 }, () => [crypto.randomUUID(), "\u0001".repeat(500)]));
+  assert.ok(signingDecisionFits({ values: answers, consent: true, documentSetHash: "a".repeat(64) }));
+  assert.ok(signingDecisionFits({ values: Object.fromEntries(Array.from({ length: 130 }, () => [crypto.randomUUID(), "Å".repeat(100)])) }));
+  assert.ok(!signingDecisionFits({ answer: "李".repeat(maxSigningDecisionBytes / 2) }));
 });

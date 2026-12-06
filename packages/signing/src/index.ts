@@ -1,3 +1,4 @@
+import { assertSeparatedFields, fieldFitsBounds, fieldPdfRectangle, visibleFieldBounds } from "./field-layout.ts";
 import { z } from "zod";
 import { PDFDict, PDFDocument, PDFName, PDFSignature, StandardFonts, rgb } from "pdf-lib";
 import { sha256Hex } from "../../crypto/src/hash.ts";
@@ -91,11 +92,12 @@ export function assignFields(
       throw Error("INVALID_FIELD_ASSIGNMENT");
     used.add(f.id);
   }
+  assertSeparatedFields(fields, (left, right) => left.documentId === right.documentId && left.recipientId !== right.recipientId);
   return fields;
 }
 export function pdfRectangle(
   f: SigningField,
-  page: { width: number; height: number },
+  page: { width: number; height: number; x?: number; y?: number },
 ) {
   fieldSchema.parse(f);
   if (
@@ -105,12 +107,7 @@ export function pdfRectangle(
     page.height <= 0
   )
     throw Error("INVALID_PAGE");
-  return {
-    x: f.x * page.width,
-    y: (1 - f.y - f.height) * page.height,
-    width: f.width * page.width,
-    height: f.height * page.height,
-  };
+  return fieldPdfRectangle(f, { x: 0, y: 0, ...page });
 }
 
 export type LinkRecord = {
@@ -362,14 +359,15 @@ export async function finalPdf(
   for (const f of fields.filter((f) => f.documentId === documentId)) {
     fieldSchema.parse(f);
     const page = pdf.getPage(f.page);
+    const media = page.getMediaBox();
+    if (!fieldFitsBounds(f, visibleFieldBounds(media, page.getCropBox()))) {
+      throw Object.assign(Error("FIELD_OUTSIDE_PAGE"), { fieldId: f.id });
+    }
     const v = values[f.id];
     if (f.required && !v?.trim()) throw Error("REQUIRED_FIELD");
     if (!v) continue;
     if (f.type === "signature") throw Error("DRAWN_SIGNATURE_NOT_ENABLED");
-    const rect = pdfRectangle(f, {
-      width: page.getWidth(),
-      height: page.getHeight(),
-    });
+    const rect = pdfRectangle(f, media);
     const text = v.replace(/[\r\n]+/g, " ");
     const size = Math.min(12, rect.height * 0.7);
     let width: number;

@@ -144,6 +144,15 @@ const date = (s: string) =>
     timeZone: "Europe/Stockholm",
   }).format(new Date(s));
 type AgreementPdfRegistration = { p_org: string; p_envelope: string; p_id: string; p_name: string; p_sha256: string; p_byte_size: number };
+function uploadRequestKey(orgId: string, envelopeId: string, name: string, hash: string) {
+  return `avtalslank.upload:${orgId}:${envelopeId}:${hash}:${name}`;
+}
+function clearUploadRequest(registration: AgreementPdfRegistration) {
+  try {
+    sessionStorage.removeItem(uploadRequestKey(registration.p_org, registration.p_envelope, registration.p_name, registration.p_sha256));
+  } catch { /* Optional retry state is unavailable. */ }
+}
+
 async function uploadAgreementPdf(
   file: File,
   orgId: string,
@@ -156,20 +165,40 @@ async function uploadAgreementPdf(
   if(file.size>10485760)throw Error("DOCUMENT_TOO_LARGE");
   const bytes=new Uint8Array(await file.arrayBuffer());
   if(!isPdf(bytes))throw Error("INVALID_PDF");
-  const id=crypto.randomUUID();
   const hash=await sha256Hex(bytes);
+  const retryKey = uploadRequestKey(orgId, envelopeId, name, hash);
+  let existingId: string | null = null;
+  try { existingId = sessionStorage.getItem(retryKey); } catch { /* Keep the upload available. */ }
+  const retry = existingId !== null && /^[a-f0-9-]{36}$/.test(existingId);
+  const id = retry ? existingId! : crypto.randomUUID();
   stage("Kontrollerar PDF-filen…");
   const {inspectUpload}=await import("../../packages/signing/src/index.ts");
   await inspectUpload({documentId:id,envelopeId,name,sha256:hash,byteSize:file.size},bytes);
-  stage("Laddar upp dokumentet…");
-  const {error}=await bounded(supabase.storage.from("al-documents").upload(
-    `${orgId}/${envelopeId}/${id}.pdf`,file,{contentType:"application/pdf",upsert:false}
-  ));
-  if(error)throw error;
+  try { sessionStorage.setItem(retryKey, id); } catch { /* Retry can continue in the open form. */ }
+  const bucket = supabase.storage.from("al-documents");
+  const path = `${orgId}/${envelopeId}/${id}.pdf`;
+  let alreadyStored = false;
+  if (retry) {
+    stage("Kontrollerar tidigare uppladdning…");
+    const previous = await bounded(bucket.download(path));
+    if (previous.data && !previous.error) {
+      if (previous.data.size !== file.size || await sha256Hex(new Uint8Array(await previous.data.arrayBuffer())) !== hash) {
+        throw Error("UPLOAD_CONFLICT");
+      }
+      alreadyStored = true;
+    }
+  }
+  if (!alreadyStored) {
+    stage("Laddar upp dokumentet…");
+    const { error } = await bounded(bucket.upload(path, file, { contentType: "application/pdf", upsert: false }));
+    if (error) throw error;
+  }
   stage("Sparar dokumentuppgifterna…");
   const registration = {p_org:orgId,p_envelope:envelopeId,p_id:id,p_name:name,p_sha256:hash,p_byte_size:file.size};
   onStored?.(registration);
-  return rpc<Document>("al_register_document",registration);
+  const stored = await rpc<Document>("al_register_document",registration);
+  clearUploadRequest(registration);
+  return stored;
 }
 function readAgreementRoute() {
   if (location.pathname.replace(/\/$/, "") !== "/app") return null;
@@ -219,6 +248,7 @@ function App() {
   const agreementError = agreementLoad?.orgId === orgId ? agreementLoad.error : "";
   const [workspacePicker, setWorkspacePicker] = useState(false);
   const returnAgreement = useRef<string | null>(null);
+  const draftRequest = useRef<{ orgId: string; title: string; id: string } | undefined>(undefined);
   useEffect(() => {
     if (selected || !returnAgreement.current) return;
     const id = returnAgreement.current;
@@ -587,10 +617,17 @@ function App() {
                 const form = new FormData(event.currentTarget);
                 const requestedScope = scope.current;
                 void action(async () => {
-                  const envelope = await rpc<Envelope>("al_save_draft", {
+                  const title = String(form.get("title") ?? "").trim();
+                  if (draftRequest.current?.orgId !== orgId || draftRequest.current.title !== title) {
+                    draftRequest.current = { orgId, title, id: crypto.randomUUID() };
+                  }
+                  const request = draftRequest.current;
+                  const envelope = await rpc<Envelope>("al_create_draft_once", {
                     p_org: orgId,
-                    p_title: form.get("title"),
+                    p_title: title,
+                    p_request_id: request.id,
                   });
+                  if (draftRequest.current === request) draftRequest.current = undefined;
                   if (scope.current !== requestedScope) return;
                   setEnvelopes(current => [envelope, ...current.filter(item => item.id !== envelope.id)]);
                   setView("agreements");
@@ -873,8 +910,10 @@ function App() {
                     let registration: AgreementPdfRegistration | undefined;
                     async function finishUpload() {
                       if (scope.current !== requestedScope || !isActive()) return;
-                      if (registration) await rpc<Document>("al_register_document", registration);
-                      else await uploadAgreementPdf(pdf, orgId, envelope.id, () => {}, pending => { registration = pending; });
+                      if (registration) {
+                        await rpc<Document>("al_register_document", registration);
+                        clearUploadRequest(registration);
+                      } else await uploadAgreementPdf(pdf, orgId, envelope.id, () => {}, pending => { registration = pending; });
                       if (scope.current !== requestedScope || !isActive()) return;
                       setView("agreements");
                       openAgreement(envelope, "agreements");
@@ -1663,10 +1702,12 @@ function EnvelopeDetail({
             {!locked && retryRegistration && <div className="actions">
               <button type="button" className="secondary" disabled={busy} onClick={() => action(async () => {
                 const uploaded = await rpc<Document>("al_register_document",retryRegistration);
+                clearUploadRequest(retryRegistration);
                 recordUploadedDocument(uploaded);
               })}>Försök spara dokumentet igen</button>
               <button type="button" className="secondary" disabled={busy} onClick={() => action(async () => {
                 await load();
+                clearUploadRequest(retryRegistration);
                 setPendingRegistration(null);
               })}>
                 Avbryt försöket
@@ -2126,6 +2167,22 @@ function Templates({
     setPdfDirty(dirty);
     onDirty(dirty);
   }, [onDirty]);
+  const templateDirty = name !== (editing?.name ?? "") || JSON.stringify(fields) !== JSON.stringify(editing?.fields ?? []);
+  useEffect(() => {
+    if (pdfEditor) return;
+    const dirty = open && templateDirty;
+    onDirty(dirty);
+    function warnBeforeUnload(event: BeforeUnloadEvent) {
+      if (!dirty) return;
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => {
+      onDirty(false);
+      window.removeEventListener("beforeunload", warnBeforeUnload);
+    };
+  }, [open, templateDirty, pdfEditor, onDirty]);
   if(pdfEditor)return <section className="panel detail-panel">
     <button type="button" className="back-button" onClick={()=>{if(!pdfDirty||confirm("Vill du lämna PDF-mallen och kasta osparade ändringar?"))setPdfEditor(undefined);}}>Tillbaka till mallar</button>
     <h2>{pdfEditor.useTemplate?"Fyll i PDF-mallen":pdfEditor.template?"Redigera PDF-mall":"Ny PDF-mall"}</h2>
@@ -2133,7 +2190,7 @@ function Templates({
       onDirty={handlePdfDirty} onCreate={createFromPdf} onSaved={saved=>{onPdfSaved(saved);setPdfEditor(undefined);}}/>
   </section>;
   const shown=templateList(templates,query,sort);
-  const templateDirty=name!==(editing?.name??"")||JSON.stringify(fields)!==JSON.stringify(editing?.fields??[]);
+
   function begin(t?: Template) {
     setTemplateNotice("");
     setEditing(t ?? null);

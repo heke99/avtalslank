@@ -2,18 +2,20 @@ import React, { useEffect, useRef, useState } from "react";
 import type { PageViewport, PDFDocumentLoadingTask, RenderTask } from "pdfjs-dist";
 import { bounded } from "./session";
 import { supabase } from "./client";
+import { fieldPdfRectangle, visibleFieldBounds, type NormalizedBox as Box } from "../../packages/signing/src/field-layout";
 
-type Box = { x: number; y: number; width: number; height: number };
-export type PageGeometry = { viewport: PageViewport; width: number; height: number };
+export type PageGeometry = { viewport: PageViewport } & Box;
 
-function viewportBox(field: Box, { viewport, width, height }: PageGeometry) {
-  const [x1, y1] = viewport.convertToViewportPoint(field.x * width, (1 - field.y - field.height) * height);
-  const [x2, y2] = viewport.convertToViewportPoint((field.x + field.width) * width, (1 - field.y) * height);
+function viewportBox(field: Box, geometry: PageGeometry) {
+  const { viewport } = geometry;
+  const box = fieldPdfRectangle(field, geometry);
+  const [x1, y1] = viewport.convertToViewportPoint(box.x, box.y);
+  const [x2, y2] = viewport.convertToViewportPoint(box.x + box.width, box.y + box.height);
   return {
     x: Math.min(x1, x2) / viewport.width,
     y: Math.min(y1, y2) / viewport.height,
-    width: Math.abs(x2 - x1) / viewport.width,
-    height: Math.abs(y2 - y1) / viewport.height,
+    width: Math.abs(x1 - x2) / viewport.width,
+    height: Math.abs(y1 - y2) / viewport.height,
   };
 }
 
@@ -26,21 +28,23 @@ export function fieldPosition(field: Box, geometry: PageGeometry, x: number, y: 
   const { viewport, width, height } = geometry;
   const overlay = viewportBox(field, geometry);
   const [x1, y1] = viewport.convertToPdfPoint(x * viewport.width, y * viewport.height);
-  const [x2, y2] = viewport.convertToPdfPoint(
-    (x + overlay.width) * viewport.width,
-    (y + overlay.height) * viewport.height,
-  );
-  const round = (value: number) => Math.round(value * 10000) / 10000;
-  const maxStart = (size: number) => Math.floor((1-size)*10000+1e-9)/10000;
+  const [x2, y2] = viewport.convertToPdfPoint((x + overlay.width) * viewport.width, (y + overlay.height) * viewport.height);
+  const [left, bottom, right, top] = viewport.viewBox;
+  const bounds = visibleFieldBounds(geometry, { x: left, y: bottom, width: right - left, height: top - bottom });
+  const clamp = (value: number, start: number, end: number) => {
+    const min = Math.ceil(start * 10000 - 1e-8) / 10000;
+    const max = Math.floor(end * 10000 + 1e-8) / 10000;
+    return Math.max(min, Math.min(max, Math.round(value * 10000) / 10000));
+  };
   return {
-    x: Math.min(maxStart(field.width), Math.max(0, round(Math.min(x1, x2) / width))),
-    y: Math.min(maxStart(field.height), Math.max(0, round(1 - Math.max(y1, y2) / height))),
+    x: clamp((Math.min(x1, x2) - geometry.x) / width, bounds.x, bounds.x + bounds.width - field.width),
+    y: clamp(1 - (Math.max(y1, y2) - geometry.y) / height, bounds.y, bounds.y + bounds.height - field.height),
   };
 }
 
 type PdfPreview = {
   pdf: Awaited<PDFDocumentLoadingTask["promise"]>;
-  sizes: { width: number; height: number }[];
+  sizes: Box[];
 };
 
 function startPdfPreview(path?: string, source?: Blob) {
@@ -66,7 +70,7 @@ function startPdfPreview(path?: string, source?: Blob) {
       wasmUrl: assets + "wasm/", iccUrl: assets + "iccs/",
     });
     const pdf = await task.promise;
-    return { pdf, sizes: original.getPages().map(item => item.getSize()) };
+    return { pdf, sizes: original.getPages().map(item => item.getMediaBox()) };
   }
   return {
     result: load(),

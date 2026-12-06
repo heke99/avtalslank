@@ -136,6 +136,15 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
       if(error)throw error;
       setUploadedPath(path);
     }
+    const request = { p_org: orgId, p_path: path, p_sha256: await sha256Hex(new Uint8Array(await pdf.arrayBuffer())), p_byte_size: pdf.size };
+    let scan = await rpc<string>("al_request_template_scan", request);
+    for (let attempt = 0; active.current && (scan === "pending" || scan === "running") && attempt < 30; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      scan = await rpc<string>("al_request_template_scan", request);
+    }
+    if (!active.current) return;
+    if (scan === "rejected") throw Error("TEMPLATE_SCAN_REJECTED");
+    if (scan !== "ready") throw Error("DOCUMENT_SCAN_REQUIRED");
     const saved = await rpc<PdfTemplate>("al_save_pdf_template",{p_org:orgId,p_name:name.trim(),p_fields:fields,p_path:path,p_id:template?.id??null,p_version:template?.version??null});
     onSaved(saved);
   }
