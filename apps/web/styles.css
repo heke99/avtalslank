@@ -1450,11 +1450,13 @@ dd {
 @media (max-width: 650px) {
   .sidebar {
     transform: translateX(-100%);
+    visibility: hidden;
     transition: transform 0.2s;
     width: 245px;
     box-shadow: 15px 0 45px #233d3718;
   }
   .sidebar.open {
+    visibility: visible;
     transform: translateX(0);
   }
   main {
