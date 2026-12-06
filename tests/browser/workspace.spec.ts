@@ -2459,3 +2459,39 @@ test("mobile review exposes the active step and the frozen message and document 
   await page.getByLabel("Jag godkänner priset för detta utskick").check();
   await expect(page.getByRole("button", { name: "Skicka för signering" })).toBeEnabled();
 });
+
+test("month report keeps today's payment status out of historical usage", async ({ page }) => {
+  await workspace(page);
+  let enabled = false;
+  await page.route("**/rest/v1/rpc/al_usage_by_month", route => route.fulfill({ json: {
+    billing_enabled: enabled, billing_model: enabled ? "subscription" : "unconfigured",
+    billing_as_of: "2026-12-03T16:00:00Z", counts: { envelope_completed: 7 },
+  } }));
+  await page.getByRole("button", { name: "Företag & team" }).click();
+  await page.getByRole("tab", { name: "Användning" }).click();
+  await page.getByLabel("Månad").fill("2026-10");
+  await page.getByRole("button", { name: "Visa användning" }).click();
+  const report = page.locator(".operation-form").filter({ has: page.getByRole("heading", { name: "Registrerad användning för 2026-10" }) });
+  const billing = page.getByRole("region", { name: "Aktuell betalstatus" });
+  await expect(report).toContainText("Färdiga avtal7");
+  await expect(report).not.toContainText("Betalning:");
+  await expect(billing).toContainText("Betalning: Inte aktiverad");
+  enabled = true;
+  await page.getByRole("button", { name: "Visa användning" }).click();
+  await expect(billing).toContainText("Betalning: Aktiverad");
+  await expect(report).toContainText("Färdiga avtal7");
+});
+
+test("delivery history distinguishes recipients, provider references and pending retry times", async ({ page }) => {
+  await workspace(page, [{
+    id: editorEnvelopeId, organization_id: org, title: "Leveransdetaljer", status: "sent", generation: 1,
+    updated_at: "2026-12-03T10:00:00Z",
+  }]);
+  await page.route("**/v1/envelopes/*/deliveries?**", route => route.fulfill({ json: { data: [
+    { id: "one", kind: "invitation", status: "accepted", recipient_name: "Mottagare A", provider_reference: "provider-ref-123" },
+    { id: "two", kind: "invitation", status: "pending", recipient_name: "Mottagare B", retry_at: "2026-12-03T16:00:00Z" },
+  ] } }));
+  await page.getByRole("button", { name: "Öppna Leveransdetaljer" }).click();
+  await expect(page.locator(".list-row").filter({ hasText: "Mottagare A" })).toContainText("provider-ref-123");
+  await expect(page.locator(".list-row").filter({ hasText: "Mottagare B" })).toContainText("Nästa försök: 2026-12-03 17:00:00");
+});
