@@ -203,3 +203,5 @@ Fyra databasmigreringar behövs före uppdatering av webben, API:t och workern.
 | AL-32, AL-34, AL-38, AL-39 | Befintlig rättning verifierad för återföringsknappen, rensning av föregående månads siffror och CSV-export som kan återimporteras med ursprungliga värden och inom filgränserna. |
 
 Databasmigreringen lägger till separata statusar för dokumentkontroll och publiceringstid för nya slutdokument. Äldre workers stöds under utrullningen.
+
+Ett kompletterande databasprov verifierar att arbetsytans avtal måste matcha vid läsning av en låst offert. Det provar också leveranshistoriken mot databasen och kontrollerar att läsning av avtalsunderlag, leveranser och slutdokument undviker lås för skrivning.
