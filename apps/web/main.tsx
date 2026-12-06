@@ -626,7 +626,11 @@ function App() {
                 reload().catch(notify);
               }}
               onSaved={(v) => {
-                setSelected(current=>current?.id===selected.id&&v.organization_id===orgId?v:current);
+                setSelected(current => {
+                  if (current?.id !== selected.id || v.organization_id !== orgId) return current;
+                  if (current.status === "completed" && v.status !== "completed") return current;
+                  return v;
+                });
                 reload().catch(notify);
               }}
             />
