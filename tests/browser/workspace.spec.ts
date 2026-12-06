@@ -1188,7 +1188,7 @@ test('unanswered draft mutation releases the form without automatically resubmit
 
 test('contact and team loading timeout releases unrelated workspace controls',async({page})=>{
  await workspace(page);await page.clock.install();let requested=false;
- await page.route('**/rest/v1/rpc/al_list_workspace_contacts',r=>{requested=true;return new Promise<void>(()=>{});});await page.getByRole('button',{name:'Företag & team',exact:true}).click();await expect.poll(()=>requested).toBe(true);await page.clock.fastForward(13000);await expect(page.getByRole('alert')).toContainText('Begäran tog för lång tid');await page.getByRole('button',{name:'Översikt',exact:true}).click();await expect(page.getByRole('button',{name:'Nytt avtal',exact:true})).toBeEnabled();
+ await page.route('**/rest/v1/rpc/al_list_workspace_contacts',r=>{requested=true;return new Promise<void>(()=>{});});await page.getByRole('button',{name:'Företag & team',exact:true}).click();await expect.poll(()=>requested).toBe(true);await page.clock.fastForward(13000);await expect(page.getByRole('tabpanel',{name:'Kontakter'}).getByRole('alert')).toContainText('Begäran tog för lång tid');await page.getByRole('button',{name:'Översikt',exact:true}).click();await expect(page.getByRole('button',{name:'Nytt avtal',exact:true})).toBeEnabled();
 });
 
 test('returning to the same workspace ignores an older agreement response',async({page})=>{
@@ -4004,4 +4004,109 @@ test("changing legal terms resets acceptance and requires reviewing the current 
   await expect(page.getByRole("link",{name:"Läs kontovillkor, version 2026-12-03"})).toBeVisible();
   await expect(checkbox).not.toBeChecked();
   await expect(submit).toBeDisabled();
+});
+
+test("an uncertain contact import can be confirmed from history without sending it again", async ({page}) => {
+  await workspace(page);
+  let requestId = "";
+  let writes = 0;
+  let found = false;
+  await page.route("**/v1/contacts/imports", route => {
+    writes++;
+    requestId = route.request().postDataJSON().requestId;
+    return route.abort("failed");
+  });
+  await page.route("**/v1/contacts/imports?**", route => route.fulfill({json:{data:found ? [{
+    requestId,createdAt:"2026-12-06T09:00:00Z",result:{requestId,created:0,skipped:1,archivedSkipped:1},
+  }] : []}}));
+  await page.getByRole("button",{name:"Företag & team"}).click();
+  const file = page.getByLabel("CSV-fil med kontakter");
+  await file.setInputFiles({
+    name:"underlag.csv",mimeType:"text/csv",buffer:Buffer.from("Namn;E-post\nTestperson;import@example.invalid"),
+  });
+  const confirm = page.getByRole("button",{name:"Bekräfta kontaktimport"});
+  await confirm.click();
+  await expect(page.getByText("Importens utfall är okänt.",{exact:false})).toBeVisible();
+  await expect(file).toBeDisabled();
+  await expect(page.getByLabel("E-postkolumn")).toBeDisabled();
+  const history = page.getByRole("button",{name:"Hämta importhistorik"});
+  await history.click();
+  await expect(page.getByText("Utfallet är fortfarande okänt.",{exact:false})).toBeVisible();
+  await expect(confirm).toBeEnabled();
+  found = true;
+  await history.click();
+  await expect(page.getByText("Import klar: 0 nya, 1 befintliga hoppades över (1 arkiverade).")).toBeVisible();
+  await expect(confirm).toBeDisabled();
+  await expect(file).toBeEnabled();
+  await file.setInputFiles({
+    name:"nästa.csv",mimeType:"text/csv",buffer:Buffer.from("Namn;E-post\nNy person;nasta@example.invalid"),
+  });
+  await expect(page.getByText("Senaste bekräftade import:",{exact:false})).toBeVisible();
+  await expect(page.getByText("Kvittoreferens "+requestId,{exact:true})).toBeVisible();
+  await expect(confirm).toBeEnabled();
+  expect(writes).toBe(1);
+});
+
+test("clearing an unconfirmed contact import requires explicit confirmation and restores focus", async ({page}) => {
+  await workspace(page);
+  await page.route("**/v1/contacts/imports", route => route.abort("failed"));
+  await page.getByRole("button",{name:"Företag & team"}).click();
+  const file = page.getByLabel("CSV-fil med kontakter");
+  await file.setInputFiles({
+    name:"test.csv",mimeType:"text/csv",buffer:Buffer.from("Namn;E-post\nTestperson;test@example.invalid"),
+  });
+  await page.getByRole("button",{name:"Bekräfta kontaktimport"}).click();
+  const clear = page.getByRole("button",{name:"Släpp importunderlaget"});
+  page.once("dialog", dialog => dialog.dismiss());
+  await clear.click();
+  await expect(page.getByRole("cell",{name:"test@example.invalid"})).toBeVisible();
+  page.once("dialog", dialog => dialog.accept());
+  await clear.click();
+  await expect(page.getByRole("cell",{name:"test@example.invalid"})).toHaveCount(0);
+  await expect(file).toBeEnabled();
+  await expect(file).toBeFocused();
+});
+
+test("a contact CSV with unknown headers requires an explicit mapping", async ({page}) => {
+  await workspace(page);
+  await page.getByRole("button",{name:"Företag & team"}).click();
+  await page.getByLabel("CSV-fil med kontakter").setInputFiles({
+    name:"namnlista.csv",mimeType:"text/csv",buffer:Buffer.from("Adress;Person\nkontakt@example.invalid;Testkontakt"),
+  });
+  const email = page.getByLabel("E-postkolumn");
+  const name = page.getByLabel("Namnkolumn");
+  const confirm = page.getByRole("button",{name:"Bekräfta kontaktimport"});
+  await expect(email).toHaveValue("-1");
+  await expect(name).toHaveValue("-1");
+  await expect(email).toHaveAccessibleDescription(/Företagskolumnen är frivillig/);
+  await expect(confirm).toBeDisabled();
+  await email.selectOption("0");
+  await name.selectOption("1");
+  await expect(confirm).toBeEnabled();
+  await expect(page.getByRole("cell",{name:"Testkontakt",exact:true})).toBeVisible();
+});
+
+test("contact export stays unavailable after a refresh fails with already loaded rows", async ({page}) => {
+  await workspace(page);
+  let failRefresh = false;
+  await page.route("**/rest/v1/rpc/al_list_workspace_contacts", route => failRefresh
+    ? route.fulfill({status:503,json:{message:"LIST_UNAVAILABLE"}})
+    : route.fulfill({json:[{id:"b9de5877-37b4-4bd6-b89f-aad73ba3907a",name:"Befintlig",email:"test@example.invalid",company:"",version:1,archived:false}]}));
+  await page.route("**/v1/contacts/imports", route => {
+    const {requestId}=route.request().postDataJSON();
+    failRefresh = true;
+    return route.fulfill({json:{data:{requestId,created:1,skipped:0,archivedSkipped:0}}});
+  });
+  await page.getByRole("button",{name:"Företag & team"}).click();
+  const button = page.getByRole("button",{name:"Exportera visade kontakter (1)"});
+  await expect(button).toBeEnabled();
+  await page.getByLabel("CSV-fil med kontakter").setInputFiles({
+    name:"test.csv",mimeType:"text/csv",buffer:Buffer.from("Namn;E-post\nNy person;import@example.invalid"),
+  });
+  await page.getByRole("button",{name:"Bekräfta kontaktimport"}).click();
+  await expect(page.getByText("Uppdatera kontaktlistan innan du exporterar.")).toBeVisible();
+  await expect(button).toBeDisabled();
+  failRefresh = false;
+  await page.getByRole("button",{name:"Uppdatera kontakterna efter import"}).click();
+  await expect(button).toBeEnabled();
 });

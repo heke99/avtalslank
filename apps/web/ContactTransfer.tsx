@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from "react";
+import React, {useEffect, useId, useRef, useState} from "react";
 import {createEvidenceZip} from "../../packages/evidence/src/zip";
 import {parseContactCsv, inspectContactRows, contactTransferFiles, type ContactInput} from "../../packages/contacts/src/index";
 import {accountApi} from "./AccountOperations";
@@ -9,8 +9,7 @@ type Delimiter = "," | ";";
 type Mapping = {name: number; email: number; company: number};
 type Receipt = {requestId: string; created: number; skipped: number; archivedSkipped: number};
 type HistoryRow = {requestId: string; createdAt: string; result: Receipt};
-type ImportFile = {name: string; text: string};
-type Props = {orgId: string; writable: boolean; visible: ContactInput[]; onImported: () => Promise<void>};
+type Props = {orgId: string; writable: boolean; visible: ContactInput[]; listLoading: boolean; listError: boolean; moreContacts: boolean; onImported: () => Promise<void>};
 
 const columns = {name: "Namnkolumn", email: "E-postkolumn", company: "Företagskolumn"} as const;
 type Column = keyof typeof columns;
@@ -24,22 +23,9 @@ const columnKeys = Object.keys(columns) as Column[];
 function initialMapping(headers: string[]): Mapping {
   const values = headers.map(header => header.trim().toLocaleLowerCase("sv"));
   const mapping = {name: -1, email: -1, company: -1};
-  const used = new Set<number>();
   for (const column of columnKeys) {
     const matches = values.flatMap((header, index) => labels[column].includes(header) ? [index] : []);
-    if (matches.length === 1) {
-      mapping[column] = matches[0];
-      used.add(matches[0]);
-    }
-  }
-  for (const column of ["name", "email"] as const) {
-    if (mapping[column] !== -1 || values.some(header => labels[column].includes(header))) continue;
-    const available = values.findIndex((header, index) => !used.has(index)
-      && !columnKeys.some(other => labels[other].includes(header)));
-    if (available !== -1) {
-      mapping[column] = available;
-      used.add(available);
-    }
+    if (matches.length === 1) mapping[column] = matches[0];
   }
   return mapping;
 }
@@ -50,20 +36,30 @@ function readTable(text: string, preferred: Delimiter, detect: boolean) {
     if (rows[0].length < 2) throw Error("CSV_MAPPING");
     return {rows, delimiter};
   }
-  try { return read(preferred); }
-  catch (reason) {
-    if (detect) {
-      try { return read(preferred === ";" ? "," : ";"); }
-      catch { /* Show the error for the selected delimiter. */ }
-    }
-    throw reason;
+  if (!detect) return read(preferred);
+  const alternate = preferred === ";" ? "," : ";";
+  let primary: ReturnType<typeof read>;
+  try {
+    primary = read(preferred);
+  } catch (reason) {
+    try { return read(alternate); }
+    catch { throw reason; }
   }
+  const score = (headers: string[]) => Object.values(initialMapping(headers)).filter(index => index >= 0).length;
+  try {
+    const other = read(alternate);
+    return score(other.rows[0]) > score(primary.rows[0]) ? other : primary;
+  } catch {
+    return primary;
+  }
+
 }
 
 function validReceipt(value: Receipt, requestId: string, expected?: number): boolean {
   return value?.requestId === requestId && [value.created,value.skipped,value.archivedSkipped]
     .every(count => Number.isSafeInteger(count) && count >= 0)
     && value.archivedSkipped <= value.skipped
+    && value.created + value.skipped >= 1 && value.created + value.skipped <= 200
     && (expected === undefined || value.created + value.skipped === expected);
 }
 
@@ -71,10 +67,13 @@ export function ContactTransfer(props: Props) {
   return <ScopedContactTransfer key={JSON.stringify([props.orgId, props.writable])} {...props}/>;
 }
 
-function ScopedContactTransfer({orgId, writable, visible, onImported}: Props) {
+function ScopedContactTransfer({orgId, writable, visible, listLoading, listError, moreContacts, onImported}: Props) {
+  const panelId = useId();
+  const fileInput = useRef<HTMLInputElement>(null);
   const [table, setTable] = useState<string[][]>([]);
   const [delimiter, setDelimiter] = useState<Delimiter>(";");
-  const [source, setSource] = useState<ImportFile>();
+  const [source, setSource] = useState<string>();
+  const [fileName, setFileName] = useState("");
   const [mapping, setMapping] = useState<Mapping>({name:-1,email:-1,company:-1});
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   const [reading, setReading] = useState(false);
@@ -84,6 +83,8 @@ function ScopedContactTransfer({orgId, writable, visible, onImported}: Props) {
   const [fileError, setFileError] = useState("");
   const [importError, setImportError] = useState("");
   const [historyError, setHistoryError] = useState("");
+  const [historyMiss, setHistoryMiss] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
   const [refreshError, setRefreshError] = useState(false);
   const [exportError, setExportError] = useState("");
   const [result, setResult] = useState<Receipt>();
@@ -91,23 +92,32 @@ function ScopedContactTransfer({orgId, writable, visible, onImported}: Props) {
   const readVersion = useRef(0);
   const currentDelimiter = useRef<Delimiter>(delimiter);
   const importPending = useRef(false);
+  const unresolved = useRef<{requestId: string; count: number} | undefined>(undefined);
   const historyPending = useRef(0);
   const historyVersion = useRef(0);
   const refreshPending = useRef(false);
   const latestRefresh = useRef(onImported);
   latestRefresh.current = onImported;
   const active = useRef(true);
+  const completed = result?.requestId === requestId;
+  const editLocked = importing || uncertain || completed;
+  const exportReady = !listLoading && !listError && visible.length > 0;
   useEffect(() => {
     active.current = true;
     return () => {active.current = false; readVersion.current++;};
   }, []);
 
+  function clearUncertainty() {
+    unresolved.current = undefined;
+    setUncertain(false);
+    setHistoryMiss(false);
+    setImportError("");
+  }
+
   function newPreview() {
     setTable([]);
-    setResult(undefined);
     setFileError("");
-    setImportError("");
-    setRefreshError(false);
+    clearUncertainty();
     setRequestId(crypto.randomUUID());
   }
 
@@ -126,10 +136,11 @@ function ScopedContactTransfer({orgId, writable, visible, onImported}: Props) {
   }
 
   async function readFile(file: File) {
-    if (importPending.current) return;
+    if (importPending.current || unresolved.current) return;
     const attempt = ++readVersion.current;
     newPreview();
     setSource(undefined);
+    setFileName(file.name);
     setReading(false);
     if (file.size > 262144) {
       setFileError("CSV-filen får vara högst 256 KB.");
@@ -137,22 +148,38 @@ function ScopedContactTransfer({orgId, writable, visible, onImported}: Props) {
     }
     setReading(true);
     try {
-      const text = new TextDecoder("utf-8", {fatal:true}).decode(await bounded(file.arrayBuffer()));
+      const bytes = await bounded(file.arrayBuffer());
       if (attempt !== readVersion.current) return;
-      setSource({name:file.name,text});
+      let text: string;
+      try { text = new TextDecoder("utf-8", {fatal:true}).decode(bytes); }
+      catch { setFileError("Filen måste vara en UTF-8-kodad CSV-fil."); return; }
+      setSource(text);
       parse(text, currentDelimiter.current, true);
     } catch (reason) {
       if (attempt === readVersion.current) setFileError((reason as Error).message === "REQUEST_TIMEOUT"
-        ? displayError(reason) : "Filen måste vara en UTF-8-kodad CSV-fil.");
+        ? displayError(reason) : "Filen kunde inte läsas. Välj filen igen.");
     } finally {
       if (attempt === readVersion.current) setReading(false);
     }
   }
 
+  function clearFile() {
+    if (importPending.current) return;
+    if (unresolved.current && !window.confirm(
+      "Importens utfall är fortfarande okänt. Om den redan sparades finns kontakterna kvar. Vill du släppa den här filen och dess referens?",
+    )) return;
+    ++readVersion.current;
+    newPreview();
+    setSource(undefined);
+    setFileName("");
+    setReading(false);
+    requestAnimationFrame(() => fileInput.current?.focus());
+  }
+
   let preview: ReturnType<typeof inspectContactRows> = [];
-  let mappingError = "";
+  let mappingError = false;
   try { if (table.length) preview = inspectContactRows(table, mapping); }
-  catch (reason) { mappingError = displayError(reason); }
+  catch { mappingError = true; }
   const invalidRows = preview.filter(row => row.errors.length).length;
   const payload = {organizationId:orgId,requestId,rows:preview.map(row => row.contact)};
   const tooLarge = new TextEncoder().encode(JSON.stringify(payload)).length > 64000;
@@ -164,11 +191,21 @@ function ScopedContactTransfer({orgId, writable, visible, onImported}: Props) {
     const current = () => active.current && historyPending.current === version;
     setHistoryLoading(true);
     setHistoryError("");
+    setHistoryMiss(false);
+    const check = unresolved.current;
     try {
       const rows = await accountApi("/v1/contacts/imports", orgId);
       if (!Array.isArray(rows) || rows.some(row => typeof row?.requestId !== "string"
         || !Number.isFinite(Date.parse(row.createdAt)) || !validReceipt(row.result, row.requestId))) throw Error("INVALID_RESPONSE");
-      if (current()) setHistory(rows);
+      if (current()) {
+        setHistory(rows);
+        if (check && unresolved.current === check && !importPending.current) {
+          const match = rows.find(row => row.requestId === check.requestId);
+          if (!match) setHistoryMiss(true);
+          else if (validReceipt(match.result, check.requestId, check.count)) acceptReceipt(match.result);
+          else setHistoryError("Historiken innehåller ett kvitto med ett annat antal poster än den här importen.");
+        }
+      }
     } catch (reason) {
       if (current()) setHistoryError("Historiken kunde inte hämtas. " + displayError(reason));
     } finally {
@@ -194,19 +231,33 @@ function ScopedContactTransfer({orgId, writable, visible, onImported}: Props) {
     }
   }
 
+  function acceptReceipt(receipt: Receipt) {
+    clearUncertainty();
+    setResult(receipt);
+    void reloadContacts();
+  }
+
   async function confirmImport() {
-    if (!writable || importPending.current || reading || !preview.length || invalidRows || mappingError || tooLarge || result) return;
+    if (!writable || importPending.current || refreshPending.current || reading || !preview.length
+      || invalidRows || mappingError || tooLarge || completed) return;
     importPending.current = true;
     setImporting(true);
     setImportError("");
+    setHistoryMiss(false);
     try {
       const data = await accountApi("/v1/contacts/imports", orgId, payload);
       if (!validReceipt(data, requestId, preview.length)) throw Error("INVALID_RESPONSE");
       if (!active.current) return;
-      setResult(data);
-      await Promise.all([reloadContacts(), loadHistory(true)]);
+      acceptReceipt(data);
+      void loadHistory(true);
     } catch (reason) {
-      if (active.current) setImportError(displayError(reason));
+      if (!active.current) return;
+      const code = (reason as {code?: string})?.code;
+      if (unresolved.current || !["INVALID_CONTACT_IMPORT", "DUPLICATE_IMPORT_EMAIL", "CONTACT_IMPORT_LIMIT"].includes(code ?? "")) {
+        unresolved.current ??= {requestId, count:preview.length};
+        setUncertain(true);
+      }
+      setImportError(displayError(reason));
     } finally {
       importPending.current = false;
       if (active.current) setImporting(false);
@@ -214,6 +265,7 @@ function ScopedContactTransfer({orgId, writable, visible, onImported}: Props) {
   }
 
   function exportContacts() {
+    if (!exportReady) return;
     setExportError("");
     try {
       const parts = contactTransferFiles(visible);
@@ -233,27 +285,35 @@ function ScopedContactTransfer({orgId, writable, visible, onImported}: Props) {
   return <section className="contact-transfer">
     <h3>Import och export</h3>
     <p>CSV med högst 200 kontakter per import. Befintliga e-postadresser, även arkiverade, lämnas oförändrade. Ingen inbjudan eller e-post skickas. Större exporter delas upp i CSV-filer i ett ZIP-arkiv.</p>
-    <button type="button" className="secondary" disabled={!visible.length} onClick={exportContacts}>Exportera visade kontakter ({visible.length})</button>
-    <p className="muted">Exporten omfattar de kontakter som visas i listan.</p>
+    <button type="button" className="secondary" disabled={!exportReady} onClick={exportContacts}>Exportera visade kontakter ({visible.length})</button>
+    <p className="muted">{listError ? "Uppdatera kontaktlistan innan du exporterar." :
+      moreContacts ? "Exporten omfattar laddade kontakter. Visa fler i listan för att ta med dem." :
+      "Exporten omfattar de kontakter som visas i listan."}</p>
     {exportError && <p role="alert">{exportError}</p>}
     {writable && <>
-      <label>CSV-fil<input aria-label="CSV-fil med kontakter" type="file" accept=".csv,text/csv" disabled={importing} onChange={event => {
+      <label>CSV-fil<input ref={fileInput} aria-label="CSV-fil med kontakter" type="file" accept=".csv,text/csv"
+        disabled={importing || uncertain} aria-describedby={fileError ? panelId + "-file-error" : undefined} onChange={event => {
         const file = event.target.files?.[0];
         event.target.value = "";
         if (file) void readFile(file);
       }}/></label>
       {reading && <p aria-live="polite">Läser in CSV-filen…</p>}
-      {source && <p>Vald fil {source.name}</p>}
-      <label>Avgränsare<select aria-label="CSV-avgränsare" disabled={importing || Boolean(result)} value={delimiter} onChange={event => {
+      {fileName && <div>
+        <p>Vald fil {fileName}</p>
+        <button type="button" className="secondary" disabled={importing} onClick={clearFile}>
+          {uncertain ? "Släpp importunderlaget" : "Rensa vald fil"}
+        </button>
+      </div>}
+      <label>Avgränsare<select aria-label="CSV-avgränsare" disabled={editLocked} value={delimiter} onChange={event => {
         const selected = event.target.value as Delimiter;
         currentDelimiter.current = selected;
         setDelimiter(selected);
-        if (source) {newPreview(); parse(source.text, selected);}
+        if (source !== undefined) {newPreview(); parse(source, selected);}
       }}><option value=";">Semikolon</option><option value=",">Komma</option></select></label>
-      {fileError && <p role="alert">{fileError}</p>}
+      {fileError && <p role="alert" id={panelId + "-file-error"}>{fileError}</p>}
       {table.length > 0 && <>
         <div className="two-columns">{columnKeys.map(column => <label key={column}>{columns[column]}
-          <select aria-label={columns[column]} disabled={importing || Boolean(result)} value={mapping[column]} onChange={event => {
+          <select aria-label={columns[column]} aria-describedby={mappingError ? panelId + "-mapping-error" : undefined} disabled={editLocked} value={mapping[column]} onChange={event => {
             if (importPending.current) return;
             const index = Number(event.target.value);
             setMapping(current => ({...current,[column]:index}));
@@ -264,7 +324,7 @@ function ScopedContactTransfer({orgId, writable, visible, onImported}: Props) {
             {table[0].map((header,index) => <option key={index} value={index}>{index+1}. {header || "(utan rubrik)"}</option>)}
           </select>
         </label>)}</div>
-        {mappingError && <p role="alert">{mappingError}</p>}
+        {mappingError && <p role="alert" id={panelId + "-mapping-error"}>Välj olika kolumner för namn och e-post. Företagskolumnen är frivillig.</p>}
         {tooLarge && <p role="alert">Importen är för stor för ett anrop. Dela upp den i mindre filer.</p>}
         {preview.length > 0 && <>
           <h4>Förhandsgranskning – {preview.length} kontakter</h4>
@@ -279,13 +339,18 @@ function ScopedContactTransfer({orgId, writable, visible, onImported}: Props) {
           <p>Ingen kontakt sparas förrän du bekräftar importen. Alla fel behöver rättas först.</p>
           <small>Importreferens {requestId}. Om svaret avbryts kan du försöka igen med samma förhandsgranskning.</small>
         </>}
-        <button type="button" className="primary" disabled={importing || !preview.length || Boolean(invalidRows || mappingError || tooLarge || result)} onClick={() => void confirmImport()}>
+        <button type="button" className="primary" disabled={importing || refreshing || !preview.length || Boolean(invalidRows || mappingError || tooLarge || completed)} onClick={() => void confirmImport()}>
           Bekräfta kontaktimport
         </button>
       </>}
-      {importing && !result && <p aria-live="polite">Sparar kontaktimporten…</p>}
+      {importing && <p aria-live="polite">Sparar kontaktimporten…</p>}
       {importError && <p role="alert">{importError}</p>}
-      {result && <p role="status">Import klar: {result.created} nya, {result.skipped} befintliga hoppades över ({result.archivedSkipped} arkiverade).</p>}
+      {uncertain && <p role="status">Importens utfall är okänt. Hämta importhistoriken eller försök igen med samma referens.</p>}
+      {historyMiss && <p role="status">Referensen finns inte bland de senaste importerna. Utfallet är fortfarande okänt.</p>}
+      {result && <div>
+        <p role="status">{completed ? "Import klar:" : "Senaste bekräftade import:"} {result.created} nya, {result.skipped} befintliga hoppades över ({result.archivedSkipped} arkiverade).</p>
+        <small>Kvittoreferens {result.requestId}</small>
+      </div>}
       {refreshError && <>
         <p role="status">Importen sparades. Kontaktlistan kunde inte uppdateras.</p>
         <button type="button" className="secondary" disabled={refreshing} onClick={() => void reloadContacts()}>Uppdatera kontakterna efter import</button>
@@ -295,6 +360,7 @@ function ScopedContactTransfer({orgId, writable, visible, onImported}: Props) {
     {historyLoading && <p aria-live="polite">Hämtar importhistorik…</p>}
     {historyError && <p role="alert">{historyError}</p>}
     {history?.length === 0 && !historyError && <p>Ingen kontaktimport finns i historiken.</p>}
-    {history?.map(row => <p key={row.requestId}>{new Date(row.createdAt).toLocaleString("sv-SE", {timeZone:"Europe/Stockholm"})} · {row.result.created} nya, {row.result.skipped} överhoppade<small>Referens {row.requestId}</small></p>)}
+    {history && history.length > 0 && <p className="muted">Visar upp till 20 senaste importer.</p>}
+    {history?.map(row => <p key={row.requestId}>{new Date(row.createdAt).toLocaleString("sv-SE", {timeZone:"Europe/Stockholm"})} · {row.result.created} nya, {row.result.skipped} överhoppade <small>Referens {row.requestId} · {row.result.archivedSkipped} arkiverade</small></p>)}
   </section>;
 }
