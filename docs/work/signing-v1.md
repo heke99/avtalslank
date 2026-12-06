@@ -285,3 +285,25 @@ Tillämpa de fyra migreringarna före webb och worker. Webbläsarprov använder 
 | 3DEC-09 | Leveransstatus hämtas per accepterad referens från Resends autentiserade API. Mottagen av leverantören, levererad till mottagarens e-postserver och studsad visas separat. Endast aktuell lease kan registrera status. Mottagaradresser och mejlinnehåll sparas inte av statusjobbet. |
 
 Tillämpa de sex databasmigreringarna före webb, Edge och worker. Workern kan använda en separat statusnyckel via `RESEND_STATUS_API_KEY`; annars används den befintliga Resend-nyckeln. Statusjobbet hämtar enbart leveransreferenser som Avtalslänk redan har registrerat.
+
+### Uppföljning efter femtonde omgången
+
+| Fynd | Rättning |
+| --- | --- |
+| 1. Oklart svar när ett PDF-utkast skapas | Webben återanvänder samma utkastreferens vid omförsök. |
+| 2. Oklart svar när en mall-PDF laddas upp | Webben begär kontroll av samma lagringsobjekt före en ny uppladdning. |
+| 3. Mallfält redigerbara under sparning | Fältens redigeringskontroller låses tills sparningen är klar. |
+| 4. Skanningsarbete efter stängd redigerare | Väntande läsning avbryts före nästa anrop och ett sent sparat svar öppnar ingen stängd vy. |
+| 5. Äldre fält-ID kan få ett ärvt inmatningsvärde | PDF-redigeraren använder enbart värden som uttryckligen hör till fältet. |
+| 6. Kontaktsökning visar tomt innan servern svarat | Visar laddning under väntan och tills det aktuella sökordet har besvarats. |
+| 7. Kontaktlistan kan fastna på ett överlappande resultat | Sidmarkören kommer från serverns sista använda rad även när en dubblett filtreras bort. |
+| 8. Omförsök på nästa kontaktsida tappar föregående sida | Omförsöket återanvänder den misslyckade sidans markör. |
+| 9. Importhistoriken visar ett tidigare läsfel efter återhämtning | Lyckad omläsning rensar historikens fel och behåller separat besked om kontaktlistan. |
+| 10. En tidigare avtalssida återkommer när filter återställs | Ett nytt filterurval börjar på första sidan. |
+| 11. Avtalslistan visar ett gammalt fel under omförsök | Väntande omförsök visas som laddning. |
+| 12. Misslyckad avtalssida saknar väg tillbaka | Föregående sida är tillgänglig även vid läsfel. |
+| 13. Supportvyn behåller avtalsstatus efter utgång | Den öppna vyn döljer statusen vid den tidpunkt som servern har angett. |
+| 14. Ett läsfel efter en lyckad supportåtgärd förväxlas med skrivfel | Sparbesked och läsfel visas separat. Återkallad åtkomst visas direkt i listan. |
+| 15. Ett läsfel efter skapad webhook kan leda till ett nytt skapandeförsök | Formuläret töms efter bekräftad skapning. Hemligheten och ett separat omläsningsbesked behålls. |
+
+Medlemskapskontrollen i checklistan har timeout, omförsök och en begränsad läsning. Hela webhookhemligheten läses inte längre upp via live-regionen. Förhandsgranskning av pris och underlag nollställs när automatisk laddning spärras. För 3DEC-21 visar administrationen den befintliga regeln om en betald API-period. Beslut om en separat pilot är fortfarande öppet.

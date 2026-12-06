@@ -21,12 +21,15 @@ export function useAgreementPages<T extends AgreementCursor>(filters: AgreementF
   const [bookmarks, setBookmarks] = useState<{ scope: string; cursors: T[] }>();
   const cursors = bookmarks?.scope === scope ? bookmarks.cursors : [];
   const cursor = cursors.at(-1);
+  useEffect(() => {
+    setBookmarks(current => current?.scope === scope ? current : undefined);
+  }, [scope]);
   const requestKey = JSON.stringify([scope, cursor?.id, cursor?.updated_at, cursor?.title]);
   const activeKey = useRef("");
   activeKey.current = enabled ? requestKey : "";
   const [revision, setRevision] = useState(0);
-  const [page, setPage] = useState<{ key: string; rows: T[]; next?: T; error: string }>();
-  const current = page?.key === requestKey ? page : undefined;
+  const [page, setPage] = useState<{ key: string; revision: number; rows: T[]; next?: T; error: string }>();
+  const current = page?.key === requestKey && (!page.error || page.revision === revision) ? page : undefined;
 
   useEffect(() => {
     if (!enabled || !organizationId || invalidDateRange) return;
@@ -42,10 +45,10 @@ export function useAgreementPages<T extends AgreementCursor>(filters: AgreementF
           p_after_title: sort === "title" ? cursor?.title ?? null : null,
         });
         if (currentRequest()) setPage({
-          key: requestKey, rows: rows.slice(0, pageSize), next: rows.length > pageSize ? rows[pageSize - 1] : undefined, error: "",
+          key: requestKey, revision, rows: rows.slice(0, pageSize), next: rows.length > pageSize ? rows[pageSize - 1] : undefined, error: "",
         });
       } catch (reason) {
-        if (currentRequest()) setPage({ key: requestKey, rows: [], error: displayError(reason) });
+        if (currentRequest()) setPage({ key: requestKey, revision, rows: [], error: displayError(reason) });
       }
     }, query ? 180 : 0);
     return () => { active = false; clearTimeout(timer); };

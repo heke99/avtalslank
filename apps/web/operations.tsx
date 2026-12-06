@@ -349,8 +349,8 @@ export function DuplicateDraft({
 }
 function useWorkspaceContacts(orgId: string, search: string, archived = false) {
   const pageSize = 200;
-  const [results, setResults] = useState<{key: string; rows: Contact[]; more: boolean}>();
-  const [error, setError] = useState("");
+  const [results, setResults] = useState<{key: string; rows: Contact[]; after?: Contact; more: boolean}>();
+  const [failure, setFailure] = useState<{key:string; message:string; append:boolean}>();
   const [loading, setLoading] = useState(false);
   const scope = JSON.stringify([orgId, archived, search.trim()]);
   const request = useRef({ scope, version: 0 });
@@ -361,9 +361,9 @@ function useWorkspaceContacts(orgId: string, search: string, archived = false) {
     const version = ++request.current.version;
     const isCurrent = () => request.current.scope === scope && request.current.version === version;
     const previous = append ? current?.rows ?? [] : [];
-    const after = previous.at(-1);
+    const after = append ? current?.after : undefined;
     setLoading(true);
-    setError("");
+    setFailure(undefined);
     try {
       const rows = await rpc<Contact[]>("al_list_workspace_contacts", {
         p_org: orgId, p_archived: archived, p_query: search.trim(), p_limit: pageSize + 1,
@@ -371,12 +371,13 @@ function useWorkspaceContacts(orgId: string, search: string, archived = false) {
       });
       if (isCurrent()) {
         const knownIds = new Set(previous.map(contact => contact.id));
-        const page = rows.slice(0, pageSize).filter(contact => !knownIds.has(contact.id));
-        setResults({ key: scope, rows: [...previous, ...page], more: rows.length > pageSize });
+        const rawPage = rows.slice(0, pageSize);
+        const page = rawPage.filter(contact => !knownIds.has(contact.id));
+        setResults({ key: scope, rows: [...previous, ...page], after:rawPage.at(-1), more: rows.length > pageSize });
       }
     } catch (reason) {
       if (isCurrent()) {
-        setError(displayError(reason));
+        setFailure({key:scope,message:displayError(reason),append});
         throw reason;
       }
     } finally {
@@ -387,12 +388,14 @@ function useWorkspaceContacts(orgId: string, search: string, archived = false) {
     const timer = setTimeout(() => void load().catch(() => undefined), search.trim() ? 200 : 0);
     return () => { clearTimeout(timer); request.current.version++; };
   }, [scope]);
-  return { contacts: current?.rows ?? [], more: current?.more ?? false, error, loading, load };
+  const currentFailure = failure?.key === scope ? failure : undefined;
+  return { contacts: current?.rows ?? [], more: current?.more ?? false, error:currentFailure?.message ?? "",
+    loading:loading || (!current && !currentFailure), load, retry:() => load(currentFailure?.append) };
 }
 
 export function ContactPicker({ orgId, onPick }: { orgId: string; onPick: (c: Contact) => void }) {
   const [query, setQuery] = useState("");
-  const { contacts, more, error, loading, load } = useWorkspaceContacts(orgId, query);
+  const { contacts, more, error, loading, load, retry } = useWorkspaceContacts(orgId, query);
   return (
     <div className="two-columns">
       <label>Sök sparad kontakt
@@ -415,7 +418,7 @@ export function ContactPicker({ orgId, onPick }: { orgId: string; onPick: (c: Co
         </select>
       </label>
       {error && <p role="alert">Kontakterna kunde inte läsas in. {error}
-        <button type="button" className="secondary" onClick={() => void load().catch(() => undefined)}>Försök igen</button>
+        <button type="button" className="secondary" onClick={() => void retry().catch(() => undefined)}>Försök igen</button>
       </p>}
       {query.trim() && !loading && !error && !contacts.length && <p role="status">Inga sparade kontakter matchar sökningen.</p>}
       {more && <button type="button" className="secondary" disabled={loading}
@@ -452,7 +455,7 @@ export function WorkspaceOperations({
     [search, setSearch] = useState(""),
     [month, setMonth] = useState(() => new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Stockholm",year:"numeric",month:"2-digit"}).format(new Date()));
   const {
-    contacts: visibleContacts, more: moreContacts, error: contactError, loading: contactsLoading, load: loadContacts,
+    contacts: visibleContacts, more: moreContacts, error: contactError, loading: contactsLoading, load: loadContacts, retry:retryContacts,
   } = useWorkspaceContacts(orgId, search, showArchived);
   async function loadAccess() {
     const [membership, organization, user] = await bounded(Promise.all([
@@ -557,7 +560,7 @@ export function WorkspaceOperations({
       </div>
       <div role="tabpanel" id="workspace-panel-contacts" aria-labelledby="workspace-tab-contacts" hidden={tab !== "contacts"}>
           {contactError && <p role="alert">Kontaktregistret kunde inte läsas in. {contactError}
-            <button type="button" className="secondary" onClick={() => void loadContacts().catch(() => undefined)}>Försök igen</button>
+            <button type="button" className="secondary" onClick={() => void retryContacts().catch(() => undefined)}>Försök igen</button>
           </p>}
           <div className="two-columns">
             <label>

@@ -804,6 +804,10 @@ function App() {
                     <div className="alert" role="alert">
                       Avtalslistan kunde inte läsas in. {agreementError}
                       <button className="secondary" onClick={() => {if (view === "agreements") list.refresh(); else {setAgreementLoad(undefined);void reload();}}}>Försök igen</button>
+                      {view === "agreements" && list.pageNumber > 1 && <button className="secondary" onClick={() => {
+                        signedOpenRequest.current++;
+                        list.goBack();
+                      }}>Föregående sida</button>}
                     </div>
                   ) : invalidDateRange ? null : totalAgreements === 0 && displayedAgreements.length === 0 && !query && !statusFilter && !dateFrom && !dateTo ? (
                     <Empty
@@ -896,9 +900,9 @@ function App() {
                   orgId={orgId}
                   reload={reload}
                   onPdfSaved={saved => setTemplates(current => [saved, ...current.filter(item => item.id !== saved.id)])}
-                  createFromPdf={async (title, pdf, onDraftCreated, isActive) => {
+                  createFromPdf={async (title, pdf, requestId, onDraftCreated, isActive) => {
                     const requestedScope = scope.current;
-                    const envelope = await rpc<Envelope>("al_save_draft", { p_org: orgId, p_title: title });
+                    const envelope = await rpc<Envelope>("al_create_draft_once", { p_org: orgId, p_title: title, p_request_id: requestId });
                     if (scope.current !== requestedScope) return;
                     setEnvelopes(current => [envelope, ...current.filter(item => item.id !== envelope.id)]);
                     let registration: AgreementPdfRegistration | undefined;

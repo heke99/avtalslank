@@ -31,7 +31,8 @@ export function AgreementSupportGrants({organizationId}:{organizationId:string})
           p_case:String(fields.get("case")).trim(),p_envelope:fields.get("envelope"),p_support_user:fields.get("staff")});
         form.reset();
         setMessage("Supportåtkomsten har skapats.");
-        await load();
+        try { await load(); }
+        catch (reason) { setError("Listan kunde inte uppdateras. " + displayError(reason)); }
       });
     }}>
       <label>Ärendereferens<input name="case" required minLength={4} maxLength={80}/></label>
@@ -47,13 +48,15 @@ export function AgreementSupportGrants({organizationId}:{organizationId:string})
       <div className="grow">
         <strong>{grant.case_reference}</strong>
         <small>Åtkomst-ID {grant.id}</small>
-        <small>{grant.revoked_at ? "Återkallad" : `Gäller till ${time(grant.expires_at)}`}</small>
+        <small>{grant.revoked_at ? "Återkallad" : Date.parse(grant.expires_at) <= Date.now() ? `Utgången ${time(grant.expires_at)}` : `Gäller till ${time(grant.expires_at)}`}</small>
       </div>
       {!grant.revoked_at && Date.parse(grant.expires_at)>Date.now() && <button className="secondary" disabled={busy}
         onClick={() => void run(async () => {
           await rpc("al_manage_agreement_support",{p_org:organizationId,p_action:"revoke",p_grant:grant.id});
+          setGrants(current => current?.map(item => item.id === grant.id ? {...item,revoked_at:new Date().toISOString()} : item));
           setMessage("Supportåtkomsten har återkallats.");
-          await load();
+          try { await load(); }
+          catch (reason) { setError("Listan kunde inte uppdateras. " + displayError(reason)); }
         })}>Återkalla supportåtkomst</button>}
     </div>)}
   </details>;
@@ -63,6 +66,14 @@ export function AgreementSupportReview({organizationId}:{organizationId:string})
   const [result,setResult] = useState<SupportReview>();
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
+  React.useEffect(() => {
+    if (!result) return;
+    const timeout = setTimeout(() => {
+      setResult(undefined);
+      setError("Supportåtkomsten har gått ut.");
+    }, Math.max(0, Date.parse(result.expiresAt) - Date.now()));
+    return () => clearTimeout(timeout);
+  }, [result]);
   return <details className="panel detail-panel">
     <summary>Avtalsstatus i supportärende</summary>
     <form onSubmit={async event => {
