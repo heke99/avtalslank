@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { validateTemplateFields } from "../../packages/editor/src/index";
 import type { TemplateField } from "../../packages/domain/src/index";
 import { sha256Hex } from "../../packages/crypto/src/hash";
@@ -8,13 +8,20 @@ import { PdfFieldPage, fieldOverlay, fieldPosition, type PageGeometry } from "./
 
 export type PdfTemplate = { id: string; version: number; name: string; fields: TemplateField[]; pdf_path: string };
 
+export type CreatePdfDraft = (name: string, pdf: File, onDraftCreated: (retry: () => Promise<void>) => void, isActive: () => boolean) => Promise<void>;
+
 export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCreate}: {
   orgId: string;
   template?: PdfTemplate;
   useTemplate: boolean;
-  onSaved: () => Promise<void>;
-  onCreate: (name: string, pdf: File) => Promise<void>;
+  onSaved: (template: PdfTemplate) => void;
+  onCreate: CreatePdfDraft;
 }) {
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const [name,setName]=useState(template?.name??"");
   const [fields,setFields]=useState<TemplateField[]>(template?.fields??[]);
   const [source,setSource]=useState<Blob>();
@@ -27,6 +34,16 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
   const [error,setError]=useState("");
   const [loading,setLoading]=useState(Boolean(template));
   const [busy,setBusy]=useState(false);
+  const [retryUpload, setRetryUpload] = useState<() => Promise<void>>();
+  const [fieldError, setFieldError] = useState<{ id: string; message: string }>();
+  const [downloadAttempt, setDownloadAttempt] = useState(0);
+  const [downloadFailed, setDownloadFailed] = useState(false);
+  const [replacement, setReplacement] = useState<{ file: File; pageCount: number }>();
+  useEffect(() => {
+    if (busy || !fieldError) return;
+    const index = fields.findIndex(field => field.id === fieldError.id);
+    document.getElementById(`pdf-template-value-${index}`)?.focus();
+  }, [busy, fieldError, fields]);
   const activeField=fields.find(field=>field.id===selected&&field.page===page);
 
   async function validatePdf(pdf: Blob) {
@@ -42,15 +59,18 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
   useEffect(()=>{
     if(!template)return;
     let active=true;
+    setLoading(true);
+    setError("");
+    setDownloadFailed(false);
     async function load(){
       const {data,error}=await bounded(supabase.storage.from("al-documents").download(template!.pdf_path));
       if(error)throw error;
       const count=await validatePdf(data);
       if(active){setSource(data);setPageCount(count);}
     }
-    void load().catch(e=>{if(active)setError(displayError(e));}).finally(()=>{if(active)setLoading(false);});
+    void load().catch(e=>{if(active){setDownloadFailed(true);setError(displayError(e));}}).finally(()=>{if(active)setLoading(false);});
     return ()=>{active=false;};
-  },[template?.pdf_path]);
+  },[template?.pdf_path, downloadAttempt]);
 
   function changeField(id:string, patch:Partial<TemplateField>){
     setFields(current=>current.map(field=>field.id===id?{...field,...patch}:field));
@@ -60,12 +80,33 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
     const {finalPdf}=await import("../../packages/signing/src/index");
     const original=new Uint8Array(await pdf.arrayBuffer());
     const documentId=crypto.randomUUID(), recipientId=crypto.randomUUID();
-    const signingFields=fields.map(({id,label,type,required,page,x,y,width,height})=>({
-      id,label,type,required,page,x,y,width,height,documentId,recipientId,
-    }));
-    const result=await finalPdf(original,await sha256Hex(original),signingFields,values,documentId);
+    const renderValues: Record<string, string> = {};
+    const renderFields = new Map<string, TemplateField>();
+    const signingFields=fields.map(field => {
+      const renderId = crypto.randomUUID();
+      renderValues[renderId] = values[field.id] ?? "";
+      renderFields.set(renderId, field);
+      const { label, type, required, page, x, y, width, height } = field;
+      return { id: renderId, label, type, required, page, x, y, width, height, documentId, recipientId };
+    });
+    let result: Awaited<ReturnType<typeof finalPdf>>;
+    try {
+      result = await finalPdf(original, await sha256Hex(original), signingFields, renderValues, documentId);
+    } catch (error) {
+      if (error instanceof Error && "fieldId" in error && typeof error.fieldId === "string") {
+        const field = renderFields.get(error.fieldId);
+        if (field) {
+          setFieldError({ id: field.id, message: displayError(error) });
+          if (page !== field.page) setGeometry(undefined);
+          setPage(field.page);
+
+          return;
+        }
+      }
+      throw error;
+    }
     const safeName=name.replace(/[^\p{L}\p{N}_.-]+/gu,"_").slice(0,110);
-    await onCreate(name.trim(),new File([new Uint8Array(result.bytes)],safeName+".pdf",{type:"application/pdf"}));
+    await onCreate(name.trim(),new File([new Uint8Array(result.bytes)],safeName+".pdf",{type:"application/pdf"}), retry => { if (active.current) setRetryUpload(() => retry); }, () => active.current);
   }
 
   async function save(pdf:Blob){
@@ -76,15 +117,28 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
       if(error)throw error;
       setUploadedPath(path);
     }
-    await rpc("al_save_pdf_template",{p_org:orgId,p_name:name.trim(),p_fields:fields,p_path:path,p_id:template?.id??null,p_version:template?.version??null});
-    await onSaved();
+    const saved = await rpc<PdfTemplate>("al_save_pdf_template",{p_org:orgId,p_name:name.trim(),p_fields:fields,p_path:path,p_id:template?.id??null,p_version:template?.version??null});
+    onSaved(saved);
+  }
+
+  function useReplacement(file: File, count: number) {
+    setSource(file);
+    setPageCount(count);
+    setPage(0);
+    setFields([]);
+    setSelected("");
+    setUploadedPath(undefined);
+    setGeometry(undefined);
+    setReplacement(undefined);
+    if (!name) setName(file.name.replace(/\.pdf$/i, "").slice(0, 160));
   }
 
   return <form className="pdf-template-form" onSubmit={async event=>{
     event.preventDefault();
-    if(!source||busy)return;
-    setBusy(true);setError("");
+    if(!source||busy||replacement)return;
+    setBusy(true);setError("");setFieldError(undefined);
     try{
+      if (retryUpload) { await retryUpload(); return; }
       validateTemplateFields(fields);
       if(fields.some(field=>field.page>=pageCount))throw Error("INVALID_TEMPLATE_LAYOUT");
       if(useTemplate)await applyTemplate(source);
@@ -92,19 +146,28 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
     }catch(e){setError(displayError(e));}
     finally{setBusy(false);}
   }}>
-    <label>{useTemplate?"Avtalets namn":"Mallnamn"}<input value={name} onChange={event=>setName(event.target.value)} required minLength={2} maxLength={160}/></label>
+    <label>{useTemplate?"Avtalets namn":"Mallnamn"}<input value={name} disabled={busy || !!retryUpload} onChange={event=>setName(event.target.value)} required minLength={2} maxLength={160}/></label>
     {!template&&<label>Mallens PDF<input type="file" accept=".pdf,application/pdf" disabled={busy||loading} onChange={async event=>{
       const file=event.target.files?.[0];
+      event.target.value = "";
       if(!file)return;
-      setError("");setLoading(true);
+      setError("");setReplacement(undefined);setLoading(true);
       try{
         const count=await validatePdf(file);
-        setSource(file);setPageCount(count);setPage(0);setFields([]);setSelected("");setUploadedPath(undefined);setGeometry(undefined);
-        if(!name)setName(file.name.replace(/\.pdf$/i,"").slice(0,160));
+        if (fields.length) setReplacement({ file, pageCount: count });
+        else useReplacement(file, count);
       }catch(e){setError(displayError(e));}finally{setLoading(false);}
     }}/></label>}
     {loading&&<p role="status">Öppnar mallens PDF…</p>}
     {error&&<p className="alert" role="alert">{error}</p>}
+    {retryUpload && <p role="status">Utkastet är skapat. Försök igen för att slutföra uppladdningen till samma avtal.</p>}
+    {downloadFailed && <button type="button" className="secondary" onClick={() => setDownloadAttempt(current => current + 1)}>Försök hämta PDF igen</button>}
+    {replacement && <div role="status">
+      <p>Byte till {replacement.file.name} tar bort {fields.length} placerade fält.</p>
+      <PdfFieldPage source={replacement.file} page={0} onRendered={() => {}} />
+      <button type="button" className="secondary" onClick={() => setReplacement(undefined)}>Behåll nuvarande PDF och fält</button>
+      <button type="button" className="secondary" onClick={() => useReplacement(replacement.file, replacement.pageCount)}>Byt PDF och ta bort fälten</button>
+    </div>}
     {source&&<>
       <div className="field-preview-controls">
         <label>PDF-sida<select aria-label="Mallens PDF-sida" value={page} onChange={event=>{setGeometry(undefined);setPage(Number(event.target.value));}}>
@@ -124,7 +187,8 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
       }}>
         <PdfFieldPage source={source} page={page} onRendered={setGeometry}/>
         {geometry&&fields.filter(field=>field.page===page).map(field=>{
-          const shown=useTemplate?values[field.id]||field.label:field.label;
+          const shown = useTemplate ? values[field.id] : field.label;
+          if (useTemplate && !shown?.trim()) return null;
           return useTemplate
             ? <span key={field.id} className="placed-field" style={fieldOverlay(field,geometry)}>{shown}</span>
             : <button key={field.id} type="button" className={"placed-field"+(field.id===selected?" selected":"")} style={fieldOverlay(field,geometry)} aria-pressed={field.id===selected} onClick={()=>setSelected(field.id)}>{shown}</button>;
@@ -141,8 +205,20 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
         <label className="checkbox"><input type="checkbox" checked={activeField.required} onChange={event=>changeField(activeField.id,{required:event.target.checked})}/>Obligatoriskt</label>
         <button type="button" className="secondary" onClick={()=>{setFields(current=>current.filter(field=>field.id!==selected));setSelected("");}}>Ta bort fält</button>
       </fieldset>}
-      {useTemplate&&fields.map(field=><label key={field.id}>{field.label}<input type={field.type==="date"?"date":"text"} maxLength={500} required={field.required} value={values[field.id]??""} onChange={event=>setValues(current=>({...current,[field.id]:event.target.value}))}/></label>)}
+      {useTemplate&&fields.map((field,index)=><div key={field.id}><label>{field.label} · sida {field.page + 1}
+        <input type={field.type==="date"?"date":"text"} maxLength={500} required={field.required} disabled={busy || !!retryUpload}
+          id={`pdf-template-value-${index}`} aria-invalid={fieldError?.id === field.id || undefined}
+          aria-describedby={fieldError?.id === field.id ? `pdf-template-error-${index}` : undefined}
+          value={values[field.id]??""} onFocus={() => {
+            if (page !== field.page) { setGeometry(undefined); setPage(field.page); }
+          }} onChange={event=>{
+            if (fieldError?.id === field.id) setFieldError(undefined);
+            setValues(current=>({...current,[field.id]:event.target.value}));
+          }}/>
+        </label>
+        {fieldError?.id === field.id && <small id={`pdf-template-error-${index}`} role="alert">{fieldError.message}</small>}
+      </div>)}
     </>}
-    <button className="primary" type="submit" disabled={busy||loading||!source||!fields.length}>{busy?"Sparar…":useTemplate?"Skapa avtal med ifylld PDF":"Spara PDF-mall"}</button>
+    <button className="primary" type="submit" disabled={busy||loading||!!replacement||!source||!fields.length}>{busy?(useTemplate?"Skapar avtal…":"Sparar…"):retryUpload?"Försök ladda upp igen":useTemplate?"Skapa avtal med ifylld PDF":"Spara PDF-mall"}</button>
   </form>;
 }
