@@ -577,7 +577,10 @@ test("public recipient: document review and explicit approval, no account requir
   await expect(page.getByRole("alert")).toBeVisible();
   const download = page.waitForEvent("download");
   await finalDownload.click();
-  await download;
+  expect((await download).suggestedFilename()).toBe("kundavtal-signerat.pdf");
+  const annexDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Hämta signerat bilaga.pdf", exact: true }).click();
+  expect((await annexDownload).suggestedFilename()).toBe("bilaga-signerat.pdf");
   await expect(page.getByRole("alert")).toHaveCount(0);
   await page.screenshot({
     path: ".verification/recipient-approved.png",
