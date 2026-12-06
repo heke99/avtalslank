@@ -1436,6 +1436,9 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
           [oa,envelope.id],
         )).data;
         const identity = { actor: a, keyHash: null, organizationId: oa };
+        const keyHash = await sha256Hex("synthetic-connected-write-key");
+        await db.query("select public.al_issue_api_key($1,'Write integration','al_live_66333726',$2,array['envelopes:write'])", [oa, keyHash]);
+        const writeIdentity = { actor: null, keyHash, organizationId: null };
         const route = (operation: string, body?: any) =>
           connectedRoute(
             new Request(
@@ -1448,9 +1451,13 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
             ),
             `/v1/envelopes/${envelope.id}/${operation}`,
             client,
-            identity,
+            operation === "send" ? writeIdentity : identity,
             body ?? {},
           );
+        await assert.rejects(connectedRoute(
+          new Request(`https://api.test/v1/envelopes/${envelope.id}/prepare`),
+          `/v1/envelopes/${envelope.id}/prepare`, client, writeIdentity, {},
+        ), /SCOPE_DENIED/);
         const documentId = crypto.randomUUID();
         const appendixId = crypto.randomUUID();
         const documentBytes = new Map<string, Uint8Array>();
@@ -1471,7 +1478,7 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
             ),
             `/v1/envelopes/${envelope.id}/documents`,
             client,
-            identity,
+            writeIdentity,
             {},
           );
           assert.equal(uploaded.data.status,"pending_scan");
@@ -1614,7 +1621,21 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         assert.equal(secondApproval.data.envelopeStatus,"finalizing");
         await db.exec("reset role");
         await db.query("update al_private.signing_links set expires_at=now()-interval '1 minute' where envelope_id=$1 and recipient_id=$2", [envelope.id, recipient.id]);
-        await db.query("update al_private.signing_outbox set status='failed' where envelope_id=$1 and kind='finalize'", [envelope.id]);
+        await db.query("update al_private.signing_outbox set status='running',attempts=5,lease_until=now()-interval '1 second',lease_token=gen_random_uuid() where envelope_id=$1 and kind='finalize'", [envelope.id]);
+        await service();
+        // Claim closes exhausted finalize work before selecting its next job.
+        const recoveredRecipientIds: string[] = [];
+        const firstQueued = (await client.rpc("al_signing_worker",{p_action:"claim"})).data;
+        if (firstQueued?.job?.kind === "webhook") {
+          await processSigningJob(client, config, firstQueued, { fetch: globalThis.fetch, postWebhook: async (_url, body) => {
+            const event = JSON.parse(body);
+            assert.equal(event.type, "recipient.signed");
+            assert.ok(event.recipientId);
+            recoveredRecipientIds.push(event.recipientId);
+            return 204;
+          } });
+        }
+
         await service();
         const failedView: any = await signer("view");
         assert.equal(failedView.data.recipient.status, "signed");
@@ -1626,7 +1647,7 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         assert.equal(resumedView.data.finalizationFailed, false);
 
         sentToken=firstToken;
-        const deliveredRecipients: string[] = [];
+        const deliveredRecipients: string[] = recoveredRecipientIds;
         let finalize = (await client.rpc("al_signing_worker",{p_action:"claim"})).data;
         for (let count = 0; count < 2 && finalize.job.kind === "webhook"; count++) {
           await processSigningJob(client,config,finalize,{
@@ -2257,12 +2278,36 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     await db.exec('reset role');await db.query("update public.al_documents set status='ready',page_count=1 where envelope_id=$1",[e.id]);await service();await db.query("select public.al_signing_worker('heartbeat',null,null,$1)",[{ready:true,keyFingerprint:'f'.repeat(64)}]);payload.snapshot=await flow(e.id,'read');
     await assert.rejects(db.query("select public.al_flow_command($1,null,$2,$3,'send',$4)",[b,oa,e.id,payload]),/PRICE_CHANGED/);
     await db.exec('reset role');assert.equal((await one('select count(*)::int n from al_private.signing_cases where envelope_id=$1',[e.id])).n,0);
+    await service();
+    const paidReview = (await one('select public.al_document_quote($1,null,$2,$3) data',[b,oa,e.id])).data;
+    await db.exec("reset role");
+    await db.query("update public.al_recipients set email='paid-changed@example.invalid' where id=$1",[payload.snapshot.recipients[0].id]);
+    await service();
+    payload.snapshot = await flow(e.id,'read');
+    await assert.rejects(db.query("select public.al_flow_command($1,null,$2,$3,'send',$4)",[b,oa,e.id,{
+      ...payload, priceHash: paidReview.hash,
+    }]), /PRICE_CHANGED/);
     await admin();
     assert.equal((await one('select public.al_admin_complimentary_signing($1,true,$2) data',[oa,'Grant free signing for test company'])).data,true);
     await actor(b);
     await assert.rejects(db.query('select public.al_admin_complimentary_signing($1,false,$2)',[oa,'User cannot revoke assigned access']),/PLATFORM_ADMIN_REQUIRED/);
     await service();const free=(await one('select public.al_document_quote($1,null,$2,$3) data',[b,oa,e.id])).data;
     assert.equal(free.complimentary,true);assert.equal(free.totalOre,0);
+    await actor(a);
+    const extraAfterReview = (await one("select public.al_add_recipient($1,$2,'Late signer','late-signer@example.invalid','email_approval',4) data",[oa,e.id])).data;
+    await service();
+    const newSnapshot = await flow(e.id,'read');
+    await assert.rejects(db.query("select public.al_flow_command($1,null,$2,$3,'send',$4)",[b,oa,e.id,{
+      ...payload, generation: newSnapshot.envelope.generation, snapshot: newSnapshot, priceHash: free.hash,
+      links: await Promise.all(newSnapshot.recipients.map(async (recipient:any) => ({
+        id: crypto.randomUUID(), recipientId: recipient.id, tokenHash: await sha256Hex(crypto.randomUUID()),
+      }))),
+    }]), /PRICE_CHANGED/);
+    await actor(a);
+    await db.query("select public.al_remove_recipient($1,$2,$3)", [oa,e.id,extraAfterReview.id]);
+    await service();
+    payload.generation = (await flow(e.id,'read')).envelope.generation;
+
     await db.exec('reset role');
     await db.query("update public.al_recipients set email='updated-review@example.invalid' where id=$1",[payload.snapshot.recipients[0].id]);
     await service();
@@ -2441,6 +2486,67 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     const afterRecipient = await one("select fields,generation from public.al_envelopes where id=$1", [draft.id]);
     assert.deepEqual(afterRecipient.fields.map((field: any) => field.id), [fields[2].id]);
     assert.ok(afterRecipient.generation > afterDocument.generation);
+  });
+  await t.test("deactivation permanently retires the issuer's API keys and pending invitations", async () => {
+    await db.exec("reset role");
+    const invitee = crypto.randomUUID();
+    await db.query("insert into auth.users(id,email,email_confirmed_at) values($1,'issuer-invitee@example.invalid',now())", [invitee]);
+    await actor(a);
+    const workspace = (await one("select public.al_create_organization('Issuer retirement',null) id")).id;
+    await db.exec("reset role");
+    await db.query("insert into public.al_memberships(organization_id,user_id,role,active) values($1,$2,'admin',true)", [workspace, b]);
+    await actor(b);
+    const tokenHash = await sha256Hex("synthetic-stale-issuer-key");
+    const keyId = (await one("select public.al_issue_api_key($1,'Issuer credential','al_live_6d80abcb',$2,array['envelopes:read']) id", [workspace, tokenHash])).id;
+    await service();
+    const invitationHash = await sha256Hex("synthetic-stale-issuer-invitation");
+    const invitation = (await one("select public.al_team_command($1,$2,'create',$3) data", [
+      b, workspace, { email: "issuer-invitee@example.invalid", role: "reader", tokenHash: invitationHash },
+    ])).data;
+    await actor(a);
+    for (const active of [false, true]) {
+      await db.query("select public.al_set_member_role($1,$2,'admin',$3)", [workspace, b, active]);
+    }
+    await db.exec("reset role");
+    assert.ok((await one("select revoked_at from public.al_api_keys where id=$1", [keyId])).revoked_at);
+    assert.ok((await one("select revoked_at from al_private.team_invitations where id=$1", [invitation.id])).revoked_at);
+    await service();
+    await assert.rejects(db.query("select public.al_query_envelopes(null,$1,null)", [tokenHash]), /INVALID_API_KEY/);
+    await assert.rejects(db.query("select public.al_team_command($1,null,'accept',$2)", [
+      invitee, { tokenHash: invitationHash },
+    ]), /INVALID_INVITATION/);
+  });
+  await t.test("checked recipient edits reject stale email and copies preserve company details", async () => {
+    await actor(a);
+    const draft = (await one("select public.al_save_draft($1,'Recipient guard') data", [oa])).data;
+    const added = (await one("select public.al_add_recipient($1,$2,'Test Person','old@example.invalid','email_approval',1) data", [oa,draft.id])).data;
+    const edit = (name:string, email:string, original:string) => one(
+      "select public.al_edit_recipient_checked($1,$2,$3,$4,$5,'email_approval','Test Person',$6,'email_approval') data",
+      [oa,draft.id,added.id,name,email,original]);
+    await edit("Test Person","correct@example.invalid","old@example.invalid");
+    await assert.rejects(edit("Changed name","old@example.invalid","old@example.invalid"),/VERSION_CONFLICT/);
+    await db.exec("reset role");
+    await db.query("update public.al_recipients set company_name='Testbolag',registration_number='5568554884' where id=$1",[added.id]);
+    await actor(a);
+    const copy = (await one("select public.al_duplicate_draft($1,$2,'Copy with company') data",[oa,draft.id])).data;
+    const recipient = await one("select position,email,company_name,registration_number from public.al_recipients where envelope_id=$1",[copy.id]);
+    assert.deepEqual(recipient,{position:1,email:"correct@example.invalid",company_name:"Testbolag",registration_number:"5568554884"});
+  });
+  await t.test("profile rejects an invalid number and new profile data is absent from earlier signed search", async () => {
+    await actor(a);
+    const workspace = (await one("select public.al_create_organization('Historical sender',null) id")).id;
+    const agreement = (await one("select public.al_save_draft($1,'Historical agreement') data", [workspace])).data;
+    await db.exec("reset role");
+    await db.query("update public.al_envelopes set status='completed' where id=$1",[agreement.id]);
+    await db.query("insert into al_private.signing_cases(envelope_id,organization_id,snapshot,snapshot_hash,expires_at,finalized_at) values($1,$2,'{}',$3,now()+interval '1 day',now())",[agreement.id,workspace,"c".repeat(64)]);
+    await actor(a);
+    await db.query("select public.al_update_organization($1,'Historical sender','5590123450')", [workspace]);
+    await assert.rejects(db.query("select public.al_update_organization($1,'Historical sender','5590123451')",[workspace]), /INVALID_REGISTRATION/);
+    assert.equal((await one("select registration_number from public.al_organizations where id=$1",[workspace])).registration_number,"5590123450");
+    await service();
+    const query = async (term:string) => (await one("select public.al_search_signed($1,null,$2,$3,null,100) data",[a,workspace,term])).data;
+    assert.ok((await query("Historical agreement")).items.some((item:any) => item.id === agreement.id));
+    assert.deepEqual((await query("5590123450")).items,[]);
   });
   await t.test("draft API updates use the existing optimistic edit without clearing omitted fields", async () => {
     await actor(a);

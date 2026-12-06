@@ -60,6 +60,7 @@ export function RecipientTools({
   envelopeId,
   recipient: r,
   recipients,
+  enabledMethods,
   reload,
   action,
   busy,
@@ -68,17 +69,18 @@ export function RecipientTools({
   envelopeId: string;
   recipient: Recipient;
   recipients: Recipient[];
+  enabledMethods: string[];
   reload: () => Promise<void>;
   action: Action;
   busy: boolean;
 }) {
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<Recipient | null>(null);
   const base = { p_org: orgId, p_envelope: envelopeId };
   return (
     <div className="operation-tools">
       <button
         className="secondary"
-        disabled={busy || r.position === 1}
+        disabled={busy || recipients[0]?.id === r.id}
         aria-label={`Flytta upp ${r.name}`}
         onClick={() =>
           action(async () => {
@@ -95,9 +97,9 @@ export function RecipientTools({
       <button
         className="secondary"
         disabled={busy}
-        onClick={() => setEditing(!editing)}
+        onClick={() => setEditing(editing ? null : r)}
       >
-        Redigera
+        {editing ? "Stäng redigering" : "Redigera"}
       </button>
       <button
         className="secondary"
@@ -115,18 +117,24 @@ export function RecipientTools({
       {editing && (
         <form
           className="operation-form"
+          id={`recipient-edit-${r.id}`}
           onSubmit={(ev) => {
             ev.preventDefault();
             const f = new FormData(ev.currentTarget);
             action(async () => {
-              await rpc("al_edit_recipient", {
+              const method = String(f.get("method") ?? "");
+              if (!enabledMethods.includes(method)) throw Error("SIGNING_METHOD_NOT_READY");
+              await rpc("al_edit_recipient_checked", {
                 ...base,
                 p_id: r.id,
+                p_original_name: editing.name,
+                p_original_email: editing.email,
+                p_original_method: editing.method,
                 p_name: f.get("name"),
                 p_email: f.get("email"),
-                p_method: f.get("method"),
+                p_method: method,
               });
-              setEditing(false);
+              setEditing(null);
               await reload();
             });
           }}
@@ -135,7 +143,7 @@ export function RecipientTools({
             Namn
             <input
               name="name"
-              defaultValue={r.name}
+              defaultValue={editing.name}
               required
               minLength={2}
               maxLength={120}
@@ -146,22 +154,22 @@ export function RecipientTools({
             <input
               name="email"
               type="email"
-              defaultValue={r.email}
+              defaultValue={editing.email}
               required
               maxLength={254}
             />
           </label>
           <label>
             Signeringsmetod
-            <select name="method" aria-label="Signeringsmetod" defaultValue={r.method}>
+            <select name="method" aria-label="Signeringsmetod" defaultValue={editing.method}>
               {Object.entries(methodLabels).map(([k, v]) => (
-                <option value={k} key={k}>
+                <option value={k} key={k} disabled={!enabledMethods.includes(k)}>
                   {v}
                 </option>
               ))}
             </select>
           </label>
-          <button className="primary" disabled={busy}>
+          <button className="primary" disabled={busy || enabledMethods.length === 0}>
             Spara mottagare
           </button>
         </form>

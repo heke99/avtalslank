@@ -203,7 +203,6 @@ export async function connectedRoute(
   if (operation === "documents" && req.method === "POST") {
     if (req.headers.get("content-type")?.split(";")[0] !== "application/pdf")
       throw Error("INVALID_PDF");
-    const snapshot = await flow("read");
     const docId = requireId(new URL(req.url).searchParams.get("documentId"));
     const name = new URL(req.url).searchParams.get("name") ?? "document.pdf";
     if (
@@ -217,13 +216,8 @@ export async function connectedRoute(
       throw Error("INVALID_PDF");
     const hash = await sha256Hex(bytes);
     // Scope/write authorization before any privileged Storage operation. Lock rechecked at registration.
-    await call(db, "al_flow_command", {
-      ...context,
-      p_action: "authorize_upload",
-      p_payload: {id:docId,byteSize:bytes.length},
-    });
-    const org =
-      snapshot.documents[0]?.organization_id ?? (await resolveOrg(db, context));
+    const authorization = await flow("authorize_upload", { id: docId, byteSize: bytes.length });
+    const org = requireId(authorization.organizationId);
     const path = `${org}/${envelopeId}/${docId}.pdf`;
     const upload = await db.storage
       .from("al-documents")
@@ -262,7 +256,7 @@ export async function connectedRoute(
   if (operation === "send" && req.method === "POST") {
     const secret = Deno.env.get("SIGNING_LINK_SECRET") ?? "";
     if (!validSigningSecret(secret)) throw Error("SIGNING_DELIVERY_NOT_CONFIGURED");
-    const snapshot = await flow("read");
+    const snapshot = await flow("prepare_send");
     const links = [];
     for (const recipient of snapshot.recipients) {
       const id = crypto.randomUUID();
@@ -313,15 +307,4 @@ export async function connectedRoute(
     });
   }
   return null;
-}
-async function resolveOrg(
-  db: SupabaseClient,
-  context: Record<string, unknown>,
-) {
-  const data = await call(db, "al_flow_command", {
-    ...context,
-    p_action: "authorize_upload",
-    p_payload: {},
-  });
-  return data.organizationId;
 }

@@ -218,3 +218,16 @@ Ett kompletterande databasprov verifierar att arbetsytans avtal måste matcha vi
 | AL-11, AL-24, AL-27, AL-43 | Befintlig rättning verifierad för idempotent avbrytning, atomisk borttagning av fältreferenser, tidiga filgränser och begripligt svar vid ogiltigt kalenderdatum. |
 
 Två migreringar behövs före webben, API:t och workern. Minnesprovet för stora slutjobb fortsätter under 3DEC-65.
+
+### Elfte omgången
+
+| Fynd | Rättning och prov |
+| --- | --- |
+| 3DEC-24, 3DEC-25 | Avaktivering av utfärdaren spärrar nycklar och väntande inbjudningar permanent. Ett PostgreSQL-prov avaktiverar och återaktiverar samma medlem. |
+| 3DEC-46 | En skrivnyckel kan ladda upp och skicka via anslutna API-flöden utan separat läsbehörighet. Det ordinarie förberedelseanropet behåller läskravet. |
+| 3DEC-14, 3DEC-19, 3DEC-45, 3DEC-47 | Granskningen väntar på att mottagarredigeringen sparas eller stängs. Otillgängliga signeringsmetoder kan inte väljas. Sparningen kontrollerar ursprungliga mottagaruppgifter. En ny mottagare läggs efter högsta befintliga position. |
+| 3DEC-44, AL-23, AL-06 | Befintlig granskningsbindning verifierad för en sent tillagd mottagare och ändrad e-post vid både betalt och kostnadsfritt utskick. OpenAPI kräver samma hash som servern. Testet kör ändring före utskick i samma lokala PostgreSQL-motor. |
+| AL-01, AL-10 | Befintliga återställningsflöden verifierade för uttömd slutlease och tekniskt skanningsfel. Slutprovet återupptar jobbet och publicerar en gång. |
+| AL-25, AL-26, AL-42 | Befintlig rättning verifierad för kopiering av mottagarens företagsuppgifter, avvisning av ogiltigt organisationsnummer och historisk sökning efter en senare profiländring. |
+
+Tillämpa de tre databasmigreringarna före uppdatering av webben och API:t.
