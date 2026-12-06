@@ -305,8 +305,8 @@ function App() {
   if (publicPath === "/auth/confirm")return <AuthConfirmation/>;
   if (publicPath === "/reset-password")
     return <PasswordReset session={session} onError={notify} notice={notice} />;
-  if (location.pathname.startsWith("/join")) return <JoinInvitation session={session}><Auth onError={notify} notice={notice}/></JoinInvitation>;
-  if (!session) return <Auth onError={notify} notice={notice} />;
+  if (location.pathname.startsWith("/join")) return <JoinInvitation session={session}><Auth/></JoinInvitation>;
+  if (!session) return <Auth />;
   if(publicPath==="/admin")return <PlatformAdmin/>;
   return (
     <RegistrationGate key={session.user.id} session={session} organizations={orgs}
@@ -955,13 +955,8 @@ function PasswordReset({
     </div>
   );
 }
-function Auth({
-  notice,
-  onError,
-}: {
-  notice: string;
-  onError: (e: unknown) => void;
-}) {
+function Auth() {
+  const [notice, setNotice] = useState("");
   const [mode, setMode] = useState<"login" | "register" | "reset">(location.pathname.replace(/\/$/,"")==="/signup"?"register":new URLSearchParams(location.search).get("mode")==="reset"?"reset":"login"),
     [showPassword, setShowPassword] = useState(false),
     [busy, setBusy] = useState(false),
@@ -971,6 +966,7 @@ function Auth({
     [plan,setPlan]=useState(selectedPlan(new URLSearchParams(location.search).get("plan"))??"");
   useEffect(()=>{if(!["/login","/signup"].includes(location.pathname.replace(/\/$/,"")))return;const url=new URL(location.href);url.pathname=mode==="register"?"/signup":"/login";if(mode==="reset")url.searchParams.set("mode","reset");else url.searchParams.delete("mode");history.replaceState(null,"",url);},[mode]);
   function changeMode(next: typeof mode) {
+    setNotice("");
     setShowPassword(false);
     setSuccess("");
     setMode(next);
@@ -1017,6 +1013,7 @@ function Auth({
               e.preventDefault();
               setBusy(true);
               setSuccess("");
+              setNotice("");
               const f = new FormData(e.currentTarget);
               try {
                 const email = String(f.get("email"));
@@ -1045,7 +1042,7 @@ function Auth({
                       : "Om adressen har ett konto får du instruktioner via e-post.",
                   );
               } catch (e) {
-                onError(e);
+                setNotice(displayError(e));
               } finally {
                 setBusy(false);
               }
