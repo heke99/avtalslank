@@ -1,40 +1,133 @@
-import {bounded} from './deadline';
-import React, { useEffect, useState } from 'react';
-import { supabase, displayError } from './client';
-import { applyTemplate, templateRoles, type Field, type FieldTemplate, type EditorDocument } from '../../packages/editor/src/index';
-export function TemplateApply({ orgId, documents, recipients, fields, onApply, disabled }: {
-    orgId: string;
-    documents: (EditorDocument & {
-        name: string;
-    })[];
-    recipients: {
-        id: string;
-        name: string;
-        email: string;
-    }[];
-    fields: Field[];
-    onApply: (fields: Field[], name: string, version: number) => void;
-    disabled: boolean;
-}) {
-    const [templates, setTemplates] = useState<FieldTemplate[]>([]), [id, setId] = useState(''), [docId, setDocId] = useState(''), [mapping, setMapping] = useState<Record<string, string>>({}), [error, setError] = useState('');
-    const [attempt,setAttempt]=useState(0),[loading,setLoading]=useState(true),[loadFailed,setLoadFailed]=useState(false);
-    useEffect(()=>{let active=true;setLoading(true);setError('');bounded(supabase.from('al_templates').select('id,name,version,fields').eq('organization_id',orgId).is('pdf_path',null).order('name')).then(({data,error})=>{if(error)throw error;if(active){setTemplates(data??[]);setLoadFailed(false);}}).catch(e=>{if(active){setError(displayError(e));setLoadFailed(true);}}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[orgId,attempt]);
-    const template = templates.find(t => t.id === id);
-    const roles = template ? templateRoles(template) : [];
-    const missingRole = roles.find(role => !recipients.some(recipient => recipient.id === mapping[role]));
-    const target = documents.find(doc => doc.id === docId && doc.status === 'ready' && doc.page_count);
-    return <fieldset className="template-apply" disabled={disabled}><legend>Använd fältmall</legend><p>Fälten kopieras till ett dokument. Koppla varje roll till en mottagare och spara sedan dokumentfälten. Mallens original ändras inte.</p>{error && <><p role="alert">{error}</p><button type="button" className="secondary" disabled={loading} onClick={()=>setAttempt(a=>a+1)}>Hämta fältmallar igen</button></>}<label>Fältmall<select aria-label="Fältmall att använda" disabled={loading} value={id} onChange={e => { setId(e.target.value); setMapping({}); setError(''); }}><option value="">Välj fältmall</option>{templates.map(t => <option key={t.id} value={t.id}>{t.name} · version {t.version}</option>)}</select></label>
- <label>Måldokument<select aria-label="Mallens måldokument" value={docId} onChange={e => setDocId(e.target.value)}><option value="">Välj kontrollerad PDF</option>{documents.filter(d => d.status === 'ready' && d.page_count).map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
- {roles.map(role => <label key={role}>Mottagare för {role}<select aria-label={'Mottagare för ' + role} value={mapping[role] ?? ''} onChange={e => setMapping({ ...mapping, [role]: e.target.value })}><option value="">Välj mottagare</option>{recipients.map(r => <option key={r.id} value={r.id}>{r.name} · {r.email}</option>)}</select></label>)}
+import React, {useEffect, useRef, useState} from "react";
+import {bounded} from "./deadline";
+import {supabase, displayError} from "./client";
+import {
+  applyTemplate, templateRoles, validateTemplateFields, type Field, type FieldTemplate, type EditorDocument,
+} from "../../packages/editor/src/index";
 
- {missingRole && <p>Koppla rollen {missingRole} till en mottagare för att lägga in fälten.</p>}
- <button type="button" className="secondary" disabled={loading || loadFailed || !template || !target || !!missingRole} onClick={() => { setError(''); try {
-        if (!template || !target)
-            throw Error('INVALID_FIELD_ASSIGNMENT');
-        const result = applyTemplate(template, target, mapping, recipients, fields);
-        onApply(result, template.name, template.version);
-    }
-    catch (e) {
-        setError(displayError(e));
-    } }}>Lägg in mallens fält</button></fieldset>;
+type TemplateApplyProps = {
+  orgId: string;
+  documents: (EditorDocument & {name: string})[];
+  recipients: {id: string; name: string; email: string}[];
+  fields: Field[];
+  onApply: (fields: Field[], name: string, version: number) => void;
+  disabled: boolean;
+};
+
+export function TemplateApply(props: TemplateApplyProps) {
+  return <ScopedTemplateApply key={props.orgId} {...props}/>;
+}
+
+function ScopedTemplateApply({orgId, documents, recipients, fields, onApply, disabled}: TemplateApplyProps) {
+  const [templates, setTemplates] = useState<FieldTemplate[]>([]);
+  const [id, setId] = useState("");
+  const [docId, setDocId] = useState("");
+  const [mapping, setMapping] = useState<Record<string, string>>({});
+  const [applyError, setApplyError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const appliedFields = useRef<Field[] | null>(null);
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setLoadError("");
+    bounded(supabase.from("al_templates").select("id,name,version,fields")
+      .eq("organization_id", orgId).is("pdf_path", null).order("name"))
+      .then(({data,error}) => {
+        if (error) throw error;
+        if (!Array.isArray(data)) throw Error("INVALID_RESPONSE");
+        if (active) setTemplates(data);
+      })
+      .catch(reason => {
+        if (active) { setTemplates([]); setLoadError(displayError(reason)); }
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => {active = false;};
+  }, [orgId, attempt]);
+
+  const template = templates.find(item => item?.id === id);
+  const readyDocuments = documents.filter(doc => doc.status === "ready" && Number.isInteger(doc.page_count) && doc.page_count! > 0);
+  const target = readyDocuments.find(doc => doc.id === docId);
+  useEffect(() => {
+    if (!template && id) setId("");
+    setMapping({});
+    setApplyError("");
+  }, [template?.id, template?.version]);
+  useEffect(() => {
+    if (!target && docId) setDocId("");
+    setApplyError("");
+  }, [target?.id]);
+  useEffect(() => {
+    setMapping(current => Object.fromEntries(Object.entries(current)
+      .filter(([, recipientId]) => recipients.some(recipient => recipient.id === recipientId))));
+  }, [recipients]);
+
+  let templateError = "";
+  if (template) {
+    try {
+      if (!Array.isArray(template.fields)) throw Error("INVALID_TEMPLATE_LAYOUT");
+      if (!template.fields.length) throw Error("EMPTY_TEMPLATE");
+      if (template.fields.some(field => field?.type === "signature")) throw Error("TEMPLATE_SIGNATURE_FIELD");
+      validateTemplateFields(template.fields);
+    } catch (reason) { templateError = displayError(reason); }
+  }
+  const roles = template && !templateError ? templateRoles(template) : [];
+  const assigned = (role: string) => Object.hasOwn(mapping, role) ? mapping[role] : "";
+  const missingRole = roles.find(role => !recipients.some(recipient => recipient.id === assigned(role)));
+  const lastFieldPage = template && !templateError ? Math.max(...template.fields.map(field => field.page)) + 1 : 0;
+  const missingPages = target && lastFieldPage > target.page_count!;
+
+  function apply() {
+    if (disabled || loading || loadError || !template || !target || missingRole || missingPages || templateError
+      || appliedFields.current === fields) return;
+    setApplyError("");
+    try {
+      const result = applyTemplate(template, target, mapping, recipients, fields);
+      appliedFields.current = fields;
+      onApply(result, template.name, template.version);
+    } catch (reason) { setApplyError(displayError(reason)); }
+  }
+
+  return <fieldset className="template-apply" disabled={disabled}>
+    <legend>Använd fältmall</legend>
+    <p>Välj ett dokument och koppla mallens roller till mottagarna. Spara sedan dokumentfälten.</p>
+    {loading && <p aria-live="polite">Hämtar fältmallar…</p>}
+    {loadError && <>
+      <p role="alert">{loadError}</p>
+      <button type="button" className="secondary" disabled={loading} onClick={() => setAttempt(current => current + 1)}>
+        Hämta fältmallar igen
+      </button>
+    </>}
+    {!loading && !loadError && templates.length === 0 && <p>Arbetsytan har inga fältmallar ännu.</p>}
+    <label>Fältmall
+      <select aria-label="Fältmall att använda" disabled={loading || Boolean(loadError) || !templates.length} value={template?.id ?? ""}
+        onChange={event => {setId(event.target.value); setMapping({}); setApplyError("");}}>
+        <option value="">Välj fältmall</option>
+        {templates.filter(item => typeof item?.id === "string" && typeof item.name === "string").map(item =>
+          <option key={item.id} value={item.id}>{item.name} · version {item.version}</option>)}
+      </select>
+    </label>
+    <label>Måldokument
+      <select aria-label="Mallens måldokument" disabled={!readyDocuments.length} value={target?.id ?? ""}
+        onChange={event => {setDocId(event.target.value); setApplyError("");}}>
+        <option value="">Välj kontrollerad PDF</option>
+        {readyDocuments.map(doc => <option key={doc.id} value={doc.id}>{doc.name}</option>)}
+      </select>
+    </label>
+    {roles.map(role => <label key={role}>Mottagare för {role}
+      <select aria-label={"Mottagare för " + role} value={assigned(role)}
+        onChange={event => {setMapping(current => ({...current, [role]:event.target.value})); setApplyError("");}}>
+        <option value="">Välj mottagare</option>
+        {recipients.map(recipient => <option key={recipient.id} value={recipient.id}>{recipient.name} · {recipient.email}</option>)}
+      </select>
+    </label>)}
+    {missingRole && <p>Koppla rollen {missingRole} till en mottagare för att lägga in fälten.</p>}
+    {missingPages && <p>Mallen innehåller fält på sida {lastFieldPage}. Välj en PDF med minst {lastFieldPage} sidor.</p>}
+    {(templateError || applyError) && <p role="alert">{templateError || applyError}</p>}
+    <button type="button" className="secondary" disabled={loading || Boolean(loadError || templateError) || !template
+      || !target || Boolean(missingRole || missingPages)} onClick={apply}>
+      Lägg in mallens fält
+    </button>
+  </fieldset>;
 }
