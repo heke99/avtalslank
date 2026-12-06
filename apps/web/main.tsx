@@ -294,7 +294,6 @@ function App() {
   const publicPath=location.pathname.replace(/\/$/,"")||"/";
   if(publicPaths.includes(publicPath as typeof publicPaths[number]) && (publicPath!=="/"||!session)) return <PublicSite path={publicPath} requestedVersion={new URLSearchParams(location.search).get("version")}/>;
   if (publicPath === "/auth/confirm")return <AuthConfirmation/>;
-  if (publicPath === "/s" || publicPath.startsWith("/s/")) return <Signer />;
   if (publicPath === "/reset-password")
     return <PasswordReset session={session} onError={notify} notice={notice} />;
   if (location.pathname.startsWith("/join")) return <JoinInvitation session={session}><Auth onError={notify} notice={notice}/></JoinInvitation>;
@@ -2001,6 +2000,7 @@ function SettingsView({
 }
 function Root(){
   const path=location.pathname.replace(/\/$/,"")||"/";
+  if (path === "/s" || path.startsWith("/s/")) return <Signer />;
   if(path!=="/"&&publicPaths.includes(path as typeof publicPaths[number]))return <PublicSite path={path} requestedVersion={new URLSearchParams(location.search).get("version")}/>;
   return <App/>;
 }
