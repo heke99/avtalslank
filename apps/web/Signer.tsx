@@ -218,6 +218,12 @@ export default function Signer() {
       setBusy(false);
     }
   }
+  const fieldsByDocument = new Map<string, Field[]>();
+  for (const field of data?.fields ?? []) {
+    const group = fieldsByDocument.get(field.documentId);
+    if (group) group.push(field);
+    else fieldsByDocument.set(field.documentId, [field]);
+  }
   return (
     <main className="signer-page">
       <header>
@@ -339,9 +345,13 @@ export default function Signer() {
                         onChange={e => { setPersonalNumber(e.target.value); if (identityError === "number") setIdentityError(null); }}/></label>
                       {identityError === "number" && <p id="signer-number-error" role="alert">Ange ett giltigt personnummer med tolv siffror.</p>}
                       <p>Uppgifterna anges av dig och verifieras inte med e-legitimation. Namn och personnummer tas med i det signerade dokumentet och bevisarkivet. Tidpunkt och eventuell vidarebefordrad IP-adress registreras också.</p>
-                      {data.fields.map((f) => (
+                      {Array.from(fieldsByDocument, ([id, fields]) => {
+                        const documentName = data.documents.find(doc => doc.id === id)?.name ?? "Dokument";
+                        return <fieldset key={id} className="signer-fields">
+                          <legend>{documentName}</legend>
+                          {fields.map((f) => (
                         <label key={f.id}>
-                          {f.label}
+                          {f.label} · {documentName} · sida {f.page + 1}
                           {f.required ? " *" : ""}
                           <input
                             type={f.type === "date" ? "date" : "text"}
@@ -353,7 +363,9 @@ export default function Signer() {
                             }
                           />
                         </label>
-                      ))}
+                          ))}
+                        </fieldset>;
+                      })}
                       <label className="checkbox">
                         <input
                           type="checkbox"
