@@ -48,6 +48,14 @@ export async function boundedBytes(req: Request, limit: number) {
   }
   return bytes;
 }
+export async function storeImmutablePdf(db: SupabaseClient, path: string, bytes: Uint8Array, sha256: string) {
+  const bucket = db.storage.from("al-documents");
+  const upload = await bucket.upload(path, bytes, { contentType: "application/pdf", upsert: false });
+  if (!upload.error) return;
+  const existing = await bucket.download(path);
+  if (existing.error || (await sha256Hex(new Uint8Array(await existing.data.arrayBuffer()))) !== sha256)
+    throw Error("UPLOAD_CONFLICT");
+}
 async function call(
   client: SupabaseClient,
   name: string,
@@ -178,6 +186,12 @@ export async function connectedRoute(
       p_action: action,
       p_payload: payload,
     });
+  const replayKey = identity.keyHash ? req.headers.get("idempotency-key") : null;
+  const replay = (action: string, intent: Record<string, unknown>, apply = false, prepared = {}) =>
+    call(db, "al_connected_api_replay", {
+      p_key_hash: identity.keyHash, p_envelope: envelopeId, p_action: action,
+      p_request_key: replayKey, p_intent: intent, p_apply: apply, p_prepared: prepared,
+    });
   if (operation === "draft" && req.method === "POST") {
     const { organizationId: _, ...updates } = body;
     const patch = z.strictObject({
@@ -215,45 +229,36 @@ export async function connectedRoute(
     if (new TextDecoder().decode(bytes.slice(0, 5)) !== "%PDF-")
       throw Error("INVALID_PDF");
     const hash = await sha256Hex(bytes);
+    const intent = { id: docId, name, sha256: hash, byteSize: bytes.length };
+    if (replayKey !== null) {
+      const existing = await replay("register_document", intent);
+      if (existing.found) return { data: existing.data };
+    }
     // Scope/write authorization before any privileged Storage operation. Lock rechecked at registration.
     const authorization = await flow("authorize_upload", { id: docId, byteSize: bytes.length });
     const org = requireId(authorization.organizationId);
     const path = `${org}/${envelopeId}/${docId}.pdf`;
-    const upload = await db.storage
-      .from("al-documents")
-      .upload(path, bytes, { contentType: "application/pdf", upsert: false });
-    if (upload.error) {
-      // Existing originals are never overwritten. Same ID+bytes can complete a lost-response retry.
-      const existing = await db.storage.from("al-documents").download(path);
-      if (
-        existing.error ||
-        (await sha256Hex(new Uint8Array(await existing.data.arrayBuffer()))) !==
-          hash
-      )
-        throw Error("UPLOAD_CONFLICT");
-    }
-    const data = await flow("register_document", {
-      id: docId,
-      name,
-      sha256: hash,
-      byteSize: bytes.length,
-    });
+    await storeImmutablePdf(db, path, bytes, hash);
+    const data = replayKey === null ? await flow("register_document", intent)
+      : (await replay("register_document", intent, true)).data;
     return { data };
   }
   if (operation === "prepare" && req.method === "GET")
     return { data: await flow("read") };
-  if (operation === "fields" && req.method === "POST")
-    return {
-      data: await flow("fields", {
-        generation: body.generation,
-        fields: body.fields,
-      }),
-    };
+  if (operation === "fields" && req.method === "POST") {
+    const intent = { generation: body.generation, fields: body.fields };
+    return { data: replayKey === null ? await flow("fields", intent) : (await replay("fields", intent, true)).data };
+  }
   if (operation === "deliveries" && req.method === "GET")
     return { data: await flow("deliveries") };
   if (operation === "cancel" && req.method === "POST")
     return { data: await flow("cancel") };
   if (operation === "send" && req.method === "POST") {
+    const intent = { generation: body.generation, priceHash: body.priceHash };
+    if (replayKey !== null) {
+      const existing = await replay("send", intent);
+      if (existing.found) return { data: existing.data };
+    }
     const secret = Deno.env.get("SIGNING_LINK_SECRET") ?? "";
     if (!validSigningSecret(secret)) throw Error("SIGNING_DELIVERY_NOT_CONFIGURED");
     const snapshot = await flow("prepare_send");
@@ -267,15 +272,9 @@ export async function connectedRoute(
         tokenHash: await sha256Hex(token),
       });
     }
-    return {
-      data: await flow("send", {
-        generation: body.generation,
-        priceHash: body.priceHash,
-        snapshot,
-        links,
-        keyFingerprint: await sha256Hex(secret),
-      }),
-    };
+    const prepared = { snapshot, links, keyFingerprint: await sha256Hex(secret) };
+    return { data: replayKey === null ? await flow("send", { ...prepared, ...intent })
+      : (await replay("send", intent, true, prepared)).data };
   }
   if (operation === "final" && req.method === "GET") {
     const result = await flow("download");

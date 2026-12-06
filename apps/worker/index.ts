@@ -3,6 +3,7 @@ import { PDFDocument } from "pdf-lib";
 import { assertUnsignedPdf } from "../../packages/signing/src/index.ts";
 import { ScannerProbe, PdfProbe } from "./probes.ts";
 import { signingTick, signingConfigured } from "./signing.ts";
+import { syncResendDelivery } from "./resend-status.ts";
 import { createServer } from "node:http";
 import { createClient } from "@supabase/supabase-js";
 import { sha256Hex } from "../../packages/crypto/src/hash.ts";
@@ -18,6 +19,17 @@ const server = createServer((req, res) => { const r = healthRoute(req.method ?? 
 server.listen(config.port, '::');
 console.log(JSON.stringify({ event: 'worker_started', configured: state.configured, missing: config.missing, invalid: config.invalid }));
 let lastCleanup=0;
+let deliveryLookupRunning = false, lastDeliveryLookup = 0;
+function refreshDeliveryStatus(client: NonNullable<typeof db>) {
+    if (deliveryLookupRunning || Date.now() - lastDeliveryLookup < 15000) return;
+    deliveryLookupRunning = true;
+    lastDeliveryLookup = Date.now();
+    const statusKey = process.env.RESEND_STATUS_API_KEY || signingConfig.resendKey;
+    void syncResendDelivery(client, statusKey, signingConfig.from)
+        .catch(() => console.error(JSON.stringify({ event: 'resend_status_poll_failed' })))
+        .finally(() => { deliveryLookupRunning = false; });
+}
+
 async function cleanStorage(client: NonNullable<typeof db>) {
     if(Date.now()-lastCleanup<60000)return;
     lastCleanup=Date.now();
@@ -129,6 +141,7 @@ async function tick() {
             throw Error('WORKER_DEPENDENCY_FAILED');
         }
         await signingTick(db, signingConfig, state.scanJobsReady);
+        refreshDeliveryStatus(db);
         try { await cleanStorage(db); }
         catch { console.error(JSON.stringify({event:"storage_cleanup_failed"})); }
         if (state.stopping)

@@ -1451,19 +1451,19 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         const keyHash = await sha256Hex("synthetic-connected-write-key");
         await db.query("select public.al_issue_api_key($1,'Write integration','al_live_66333726',$2,array['envelopes:write'])", [oa, keyHash]);
         const writeIdentity = { actor: null, keyHash, organizationId: null };
-        const route = (operation: string, body?: any) =>
+        const route = (operation: string, body?: any, replayKey?: string) =>
           connectedRoute(
             new Request(
               `https://api.test/v1/envelopes/${envelope.id}/${operation}?organizationId=${oa}`,
               {
                 method: body ? "POST" : "GET",
-                headers: { "content-type": "application/json" },
+                headers: { "content-type": "application/json", ...(replayKey ? {"idempotency-key":replayKey} : {}) },
                 ...(body ? { body: JSON.stringify(body) } : {}),
               },
             ),
             `/v1/envelopes/${envelope.id}/${operation}`,
             client,
-            operation === "send" ? writeIdentity : identity,
+            operation === "send" || replayKey ? writeIdentity : identity,
             body ?? {},
           );
         await assert.rejects(connectedRoute(
@@ -1483,17 +1483,17 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
           pdf.addPage([...pageSize]);
           const bytes = await pdf.save();
           documentBytes.set(id,bytes);
-          const uploaded: any = await connectedRoute(
+          const upload = (filename: string) => connectedRoute(
             new Request(
-              `https://api.test/v1/envelopes/${envelope.id}/documents?organizationId=${oa}&documentId=${id}&name=${name}`,
-              {method:'POST',headers:{'content-type':'application/pdf'},body:new Uint8Array(bytes)},
+              `https://api.test/v1/envelopes/${envelope.id}/documents?organizationId=${oa}&documentId=${id}&name=${filename}`,
+              {method:'POST',headers:{'content-type':'application/pdf','idempotency-key':'test-upload-'+id},body:new Uint8Array(bytes)},
             ),
-            `/v1/envelopes/${envelope.id}/documents`,
-            client,
-            writeIdentity,
-            {},
+            `/v1/envelopes/${envelope.id}/documents`, client, writeIdentity, {},
           );
+          const uploaded: any = await upload(name);
           assert.equal(uploaded.data.status,"pending_scan");
+          assert.deepEqual(await upload(name),uploaded);
+          await assert.rejects(upload('different.pdf'),/IDEMPOTENCY_CONFLICT/);
           const scan = (await client.rpc("al_claim_document_job")).data;
           assert.equal(scan.document.id,id);
           // The worker receives a synthetic scanner verdict in this integration test.
@@ -1505,7 +1505,7 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         }
         const fid = crypto.randomUUID();
         const dateField = crypto.randomUUID();
-        await route("fields", {
+        const fieldIntent = {
           generation: 1,
           fields: [
             {
@@ -1526,7 +1526,10 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
               type: "date", required: false, page: 0, x: 0.1, y: 0.2, width: 0.5, height: 0.05,
             },
           ],
-        });
+        };
+        const fieldsWritten = await route("fields",fieldIntent,"test-fields-write");
+        assert.deepEqual(await route("fields",fieldIntent,"test-fields-write"),fieldsWritten);
+        await assert.rejects(route("fields",{...fieldIntent,generation:2},"test-fields-write"),/IDEMPOTENCY_CONFLICT/);
         await client.rpc("al_signing_worker", {
           p_action: "heartbeat",
           p_payload: { ready: true, keyFingerprint: await sha256Hex(secret) },
@@ -1537,8 +1540,10 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         assert.equal(quote.review.documents.length,2);
         assert.equal(quote.totalOre,2500);
         await assert.rejects(route('send',{generation:2,priceHash:'stale'}),/PRICE_CHANGED/);
-        const started: any = await route("send", { generation: 2,priceHash:quote.hash });
+        const started: any = await route("send", { generation: 2,priceHash:quote.hash },"test-send-write");
         assert.equal(started.data.status, "sent");
+        assert.deepEqual(await route("send",{generation:2,priceHash:quote.hash},"test-send-write"),started);
+        await assert.rejects(route("send",{generation:2,priceHash:"different-review"},"test-send-write"),/IDEMPOTENCY_CONFLICT/);
         assert.deepEqual(await route("send",{generation:2,priceHash:quote.hash}),started);
         await assert.rejects(route("send",{generation:2,priceHash:"different-review"}),/PRICE_CHANGED/);
         await assert.rejects(route("send",{generation:3,priceHash:quote.hash}),/VERSION_CONFLICT/);
@@ -2829,6 +2834,234 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     assert.ok(![...first,...second].some(row=>row.title.includes("midnatt")||row.title.includes("Privat")));
     await assert.rejects(db.query("select public.al_workspace_agreement_overview($1)",[ob]),/ACCESS_DENIED/);
     await assert.rejects(db.query("select public.al_list_workspace_agreements($1)",[ob]),/ACCESS_DENIED/);
+  });
+
+  await t.test("package limits charge only overage and fence new or returning members",async()=>{
+    const third = "33333333-3333-4333-8333-333333333333";
+    await actor(b);
+    const workspace = (await one("select public.al_create_organization('Kvotprov') data")).data;
+    await db.exec("reset role");
+    const plan = crypto.randomUUID(), offer = crypto.randomUUID();
+    await db.query("insert into al_private.catalog_heads(code) values('quota-test')");
+    const terms = {model:"hybrid",interval:"month",includedDocuments:2,userLimit:2};
+    await db.query("insert into al_private.catalog_versions(id,code,version,terms,created_by) values($1,'quota-test',1,$2,$3)", [plan,terms,a]);
+    await db.query(`insert into al_private.commercial_offers(id,organization_id,price_id,snapshot,reference,created_by)
+      values($1,$2,$3,$4,'quota-fixture',$5)`, [offer,workspace,plan,terms,a]);
+    await db.query("insert into al_private.organization_commercial(organization_id,offer_id) values($1,$2)",[workspace,offer]);
+    await db.query(`insert into al_private.document_tariffs(organization_id,version,document_ore,included_signers,extra_signer_ore,commercial_offer_id)
+      values($1,1,250,1,50,$2)`,[workspace,offer]);
+    const invites = [await sha256Hex(crypto.randomUUID()),await sha256Hex(crypto.randomUUID())];
+    await db.query(`insert into al_private.team_invitations(organization_id,email,role,token_hash,created_by)
+      values($1,'reader@example.invalid','reader',$2,$4),($1,'a@example.invalid','reader',$3,$4)`,[workspace,...invites,b]);
+    await service();
+    const accept = (user:string,tokenHash:string) => one("select public.al_team_command($1,null,'accept',$2) data",[user,{tokenHash}]);
+    assert.ok((await accept(third,invites[0])).data.accepted);
+    await assert.rejects(accept(a,invites[1]),/PACKAGE_USER_LIMIT/);
+    await actor(b);
+    await db.query("select public.al_set_member_role($1,$2,'reader',false)",[workspace,third]);
+    await service();
+    assert.ok((await accept(a,invites[1])).data.accepted);
+    await actor(b);
+    await assert.rejects(db.query("select public.al_set_member_role($1,$2,'reader',true)",[workspace,third]),/PACKAGE_USER_LIMIT/);
+
+    async function draft(title:string,count:number) {
+      await actor(b);
+      const envelope = (await one("select public.al_save_draft($1,$2) data",[workspace,title])).data;
+      const signerId = (await one(
+        "select public.al_add_recipient($1,$2,'Quota signer','quota@example.invalid','email_approval',1) data",[workspace,envelope.id],
+      )).data.id;
+      await db.exec("reset role");
+      for (let i=0;i<count;i++) {
+        const id=crypto.randomUUID();
+        await db.query(`insert into public.al_documents(id,organization_id,envelope_id,name,storage_path,sha256,byte_size,page_count,status)
+          values($1,$2,$3,'quota.pdf',$4,$5,20,1,'ready')`,[id,workspace,envelope.id,id+'.pdf',"c".repeat(64)]);
+      }
+      return {id:envelope.id, generation:envelope.generation, signerId};
+    }
+    const first = await draft("Första offerten",1);
+    const second = await draft("Andra offerten",2);
+    await service();
+    await db.query("select public.al_signing_worker('heartbeat',null,null,$1)",[{ready:true,keyFingerprint:"f".repeat(64)}]);
+    const quote = async (id:string) => (await one("select public.al_document_quote($1,null,$2,$3) data",[b,workspace,id])).data;
+    const send = async (draft:{id:string;generation:number;signerId:string},priceHash:string) => {
+      const snapshot=(await one("select public.al_flow_command($1,null,$2,$3,'read') data",[b,workspace,draft.id])).data;
+      return (await one("select public.al_flow_command($1,null,$2,$3,'send',$4) data",[b,workspace,draft.id,{
+        generation:draft.generation,priceHash,snapshot,keyFingerprint:"f".repeat(64),
+        links:[{id:crypto.randomUUID(),recipientId:draft.signerId,tokenHash:await sha256Hex(crypto.randomUUID())}],
+      }])).data;
+    };
+    const q1=await quote(first.id), stale=await quote(second.id);
+    assert.deepEqual([q1.includedDocuments,q1.totalOre,stale.includedDocuments,stale.totalOre],[1,0,2,0]);
+    assert.equal((await send(first,q1.hash)).status,"sent");
+    await assert.rejects(send(second,stale.hash),/PRICE_CHANGED/);
+    const current=await quote(second.id);
+    assert.deepEqual([current.includedDocuments,current.totalOre],[1,250]);
+    assert.equal((await send(second,current.hash)).status,"sent");
+    const thirdDraft=await draft("Tredje offerten",1);
+    await service();
+    assert.equal((await quote(thirdDraft.id)).totalOre,250);
+    await db.exec("reset role");
+    await db.query("update public.al_recipients set status='signed' where id=$1",[second.signerId]);
+    await db.query("update al_private.signing_cases set finalized_at=now() where envelope_id=$1",[second.id]);
+    assert.deepEqual((await db.query(
+      "select amount_ore::int as amount from al_private.document_charges where envelope_id=$1 order by amount",[second.id]
+    )).rows,[{amount:0},{amount:250}]);
+    await service();
+    await one("select public.al_flow_command($1,null,$2,$3,'cancel') data",[b,workspace,first.id]);
+    assert.equal((await quote(thirdDraft.id)).totalOre,0);
+  });
+
+  await t.test("delivery lookups apply once on the current lease and preserve confirmed delivery",async()=>{
+    await db.exec("reset role");
+    const envelope=(await one("select envelope_id as id,organization_id from al_private.signing_cases where organization_id=$1 limit 1",[oa]));
+    const outbox=crypto.randomUUID(), ref=crypto.randomUUID();
+    await db.query(`insert into al_private.signing_outbox(id,organization_id,envelope_id,kind,effect_key,status,
+      provider_reference,accepted_at,payload) values($1,$2,$3,'invitation',$4,'accepted',$5,now()-interval '29 days','{}')`,
+      [outbox,envelope.organization_id,envelope.id,"resend-status:"+outbox,ref]);
+    await service();
+    const lease=(await one("select public.al_claim_resend_delivery_lookup() data")).data;
+    assert.equal(lease.id,outbox);
+    assert.equal(lease.reference,ref);
+    await db.query("select public.al_finish_resend_delivery_lookup($1,$2,'delayed',null)",[outbox,lease.lease]);
+    await db.exec("reset role");
+    await db.query("update al_private.signing_outbox set provider_poll_at=now() where id=$1",[outbox]);
+    await service();
+    const newer=(await one("select public.al_claim_resend_delivery_lookup() data")).data;
+    await db.query("select public.al_finish_resend_delivery_lookup($1,$2,'delivered',null)",[outbox,newer.lease]);
+    await db.query("select public.al_finish_resend_delivery_lookup($1,$2,'bounced',null)",[outbox,lease.lease]);
+    await db.query("select public.al_finish_resend_delivery_lookup($1,$2,'bounced',null)",[outbox,newer.lease]);
+    await db.exec("reset role");
+    assert.equal((await one("select provider_status from al_private.signing_outbox where id=$1",[outbox])).provider_status,"delivered");
+  });
+
+  await t.test("agreement support grants bind one owner-approved case, staff identity and workspace",async()=>{
+    const staff="33333333-3333-4333-8333-333333333333";
+    await db.exec("reset role");
+    await db.query("insert into al_private.platform_admins(user_id) values($1) on conflict do nothing",[staff]);
+    await actor(b);
+    await assert.rejects(db.query(
+      "select public.al_manage_agreement_support($1,'grant','CASE-01',$2,$3)",[oa,ea,staff]),/ACCESS_DENIED/);
+    await actor(a);
+    const grant=(await one("select public.al_manage_agreement_support($1,'grant','CASE-01',$2,$3) data",[oa,ea,staff])).data;
+    await actor(b);
+    await assert.rejects(db.query("select public.al_read_agreement_support($1,$2)",[oa,grant.id]),/PLATFORM_ADMIN_REQUIRED/);
+    await actor(staff);
+    await assert.rejects(db.query("select public.al_read_agreement_support($1,$2)",[ob,grant.id]),/SUPPORT_GRANT_INACTIVE/);
+    const projection=(await one("select public.al_read_agreement_support($1,$2) data",[oa,grant.id])).data;
+    assert.equal(projection.id,ea);
+    assert.deepEqual(Object.keys(projection).sort(),["caseReference","expiresAt","id","status","title","updatedAt"]);
+    await actor(a);
+    await assert.rejects(db.query("select public.al_read_agreement_support($1,$2)",[oa,grant.id]),/SUPPORT_GRANT_INACTIVE/);
+    await actor(a);
+    await one("select public.al_manage_agreement_support($1,'revoke',null,null,null,$2) data",[oa,grant.id]);
+    await actor(staff);
+    await assert.rejects(db.query("select public.al_read_agreement_support($1,$2)",[oa,grant.id]),/SUPPORT_GRANT_INACTIVE/);
+    await db.exec("reset role");
+    assert.equal((await one(`select count(*)::int n from al_private.platform_audit where actor_id=$1
+      and metadata->>'grant_id'=$2 and action='support.agreement.read'`,[staff,grant.id])).n,1);
+    await db.query("update al_private.platform_admins set active=false where user_id=$1",[staff]);
+  });
+
+  await t.test("scoped PDF template client uploads, waits for scan and creates one versioned draft after an uncertain result",async()=>{
+    const {pdfTemplateRoute}=await import("../supabase/functions/avtalslank-api/pdf-templates.ts");
+    const {PDFDocument}=await import("pdf-lib");
+    await actor(b);
+    const workspace=(await one("select public.al_create_organization('PDF API-provet') data")).data;
+    const key=await sha256Hex(crypto.randomUUID());
+    const readKey=await sha256Hex(crypto.randomUUID());
+    await db.query("select public.al_issue_api_key($1,'PDF Integration','al_live_99887772',$2,array['templates:read','templates:write','envelopes:write'])",[workspace,key]);
+    await db.query("select public.al_issue_api_key($1,'PDF Read','al_live_99887773',$2,array['templates:read'])",[workspace,readKey]);
+    await db.exec("reset role");
+    await db.query(`insert into al_private.payment_receipts(reference,organization_id,paid_until,recorded_by)
+      values('pdf-api-fixture',$1,now()+interval '1 day',$2)`,[workspace,b]);
+    await db.query(`insert into al_private.api_entitlements(organization_id,model,paid_until,payment_reference)
+      values($1,'subscription',now()+interval '1 day','pdf-api-fixture')`,[workspace]);
+    const asset=crypto.randomUUID();
+    const sourcePath=workspace+"/templates/"+asset+".pdf";
+    const objects=new Map<string,Uint8Array>();
+    let failFinish = false;
+    const client={
+      rpc:async (method:string,args:Record<string,unknown>)=>{
+        assert.equal(method,"al_pdf_template_api");
+        if (failFinish && args.p_action==="finish_draft") {
+          failFinish=false;
+          return {data:null,error:Error("Lost connection before commit")};
+        }
+        try {
+          await service();
+          const result=await one("select public.al_pdf_template_api($1,$2,$3,$4) data",[
+            args.p_key_hash,args.p_action,args.p_id,args.p_payload,
+          ]);
+          return {data:result.data,error:null};
+        } catch(error) { return {data:null,error}; }
+      },
+      storage:{from:()=>({
+        upload:async(path:string,bytes:Uint8Array)=>{
+          if(objects.has(path))return {error:Error("EXISTS")};
+          objects.set(path,bytes);
+          await db.exec("reset role");
+          await db.query("insert into storage.objects(bucket_id,name) values('al-documents',$1)",[path]);
+          return {error:null};
+        },
+        download:async(path:string)=>({data:objects.has(path)?new Blob([new Uint8Array(objects.get(path)!)]):null,
+          error:objects.has(path)?null:Error("NOT_FOUND")}),
+      })},
+    };
+    const sourcePdf=await PDFDocument.create();
+    sourcePdf.addPage();
+    const source=await sourcePdf.save();
+    const request=(id:string,action:string, method="POST",body:Record<string,unknown>={},token=key,requestKey="pdf-draft-client-01")=>{
+      const path="/v1/pdf-templates/"+id+"/"+action;
+      return pdfTemplateRoute(new Request("https://api.test"+path,{
+        method,headers:{"content-type":action==="source"?"application/pdf":"application/json","Idempotency-Key":requestKey},
+        ...(method==="POST"?{body:action==="source"?new Uint8Array(source):JSON.stringify(body)}:{}),
+      }),path,client as any,token,body);
+    };
+    await assert.rejects(request(asset,"source","POST",{},readKey),/SCOPE_DENIED/);
+    const uploaded=await request(asset,"source");
+    assert.equal(uploaded?.data.status,"pending");
+    assert.equal(objects.size,1);
+    const fields=[{id:"old:client",label:"Kundnamn",recipientRole:"Avsändare",type:"text",required:true,
+      page:0,x:0.1,y:0.1,width:0.4,height:0.07}];
+    await assert.rejects(request(asset,"template","POST",{name:"API PDF",fields}),/DOCUMENT_SCAN_REQUIRED/);
+    await service();
+    const job=(await one("select public.al_claim_template_scan() data")).data;
+    assert.equal(job.path,sourcePath);
+    await db.query("select public.al_finish_template_scan($1,$2,'ready',1)",[job.path,job.lease]);
+    assert.deepEqual((await request(asset,"source","GET"))?.data,{status:"ready",pages:1});
+    const template=(await request(asset,"template","POST",{name:"API PDF",fields}))?.data;
+    assert.equal(template.pdf_path,undefined);
+    assert.ok(template.id);
+    const draftBody={version:template.version,title:"Avtal från given version",values:{"old:client":"Ett kontraktsprov"}};
+    await assert.rejects(request(template.id,"draft","POST",draftBody,readKey),/SCOPE_DENIED/);
+    await assert.rejects(request(template.id,"draft","POST",{...draftBody,version:template.version+1},key,"pdf-wrong-version"),/VERSION_CONFLICT/);
+    failFinish=true;
+    await assert.rejects(request(template.id,"draft","POST",draftBody),/Lost connection/);
+    assert.equal(objects.size,2);
+    // Allow time to separate this retry from the original render's timestamp.
+    await new Promise(resolve=>setTimeout(resolve,1100));
+    const completed=(await request(template.id,"draft","POST",draftBody))?.data;
+    assert.equal(completed.envelope.title,draftBody.title);
+    assert.equal(completed.document.status,"pending_scan");
+    assert.deepEqual((await request(template.id,"draft","POST",draftBody))?.data,completed);
+    await assert.rejects(request(template.id,"draft","POST",{...draftBody,values:{"old:client":"Ändrat"}}),/IDEMPOTENCY_CONFLICT/);
+    assert.equal(objects.size,2);
+    await db.exec("reset role");
+    assert.equal((await one("select count(*)::int as n from public.al_envelopes where organization_id=$1",[workspace])).n,1);
+  });
+
+  await t.test("complimentary browser signing does not silently activate a customer API key",async()=>{
+    await actor(b);
+    const workspace=(await one("select public.al_create_organization('Gratis signering utan API') data")).data;
+    const hash=await sha256Hex(crypto.randomUUID());
+    await db.query("select public.al_issue_api_key($1,'Entitlement probe','al_live_99887774',$2,array['envelopes:read'])",[workspace,hash]);
+    await db.exec("reset role");
+    await db.query("insert into al_private.complimentary_signing(organization_id) values($1)",[workspace]);
+    await service();
+    await assert.rejects(db.query("select public.al_api_payment_guard($1)",[hash]),/PAYMENT_REQUIRED/);
+    await assert.rejects(db.query("select public.al_query_envelopes(null,$1,null,'{}')",[hash]),/PAYMENT_REQUIRED/);
+    await actor(b);
+    assert.ok((await one("select public.al_save_draft($1,'Webben har åtkomst') data",[workspace])).data.id);
   });
 
   await t.test("a lost draft creation response retains one draft and rejects a different title", async () => {
