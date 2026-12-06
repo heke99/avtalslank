@@ -1416,8 +1416,18 @@ function EnvelopeDetail({
   const [documentLoad, setDocumentLoad] = useState<{ error: string }>();
   const [recipientLoad, setRecipientLoad] = useState<{ error: string }>();
   const detailsLoaded = documentLoad?.error === "" && recipientLoad?.error === "";
+  const [recipientEditNotice, setRecipientEditNotice] = useState("");
+  const enabledMethods: string[] = capabilities.filter(capability => capability.enabled).map(capability => capability.method);
   function continueFromRecipients(next:number){
     if(busy)return;
+    const editing = recipients.map(recipient => document.getElementById(`recipient-edit-${recipient.id}`))
+      .find(node => node instanceof HTMLFormElement);
+    if (editing instanceof HTMLFormElement) {
+      setRecipientEditNotice("Spara eller stäng mottagarens redigering innan du går vidare.");
+      editing.querySelector("input")?.focus();
+      return;
+    }
+    setRecipientEditNotice("");
     const form=recipientForm.current;
     if(form){
       const values=new FormData(form);
@@ -1742,6 +1752,7 @@ function EnvelopeDetail({
                     envelopeId={e.id}
                     recipient={r}
                     recipients={recipients}
+                    enabledMethods={enabledMethods}
                     action={action}
                     reload={reloadAfterEdit}
                     busy={busy}
@@ -1776,13 +1787,15 @@ function EnvelopeDetail({
                   const f = new FormData(form);
                   const advance=advanceAfterRecipient.current;
                   action(async () => {
+                    const method = String(f.get("method") ?? "");
+                    if (!enabledMethods.includes(method)) throw Error("SIGNING_METHOD_NOT_READY");
                     const saved=await rpc<Recipient>("al_add_recipient", {
                       p_org: orgId,
                       p_envelope: e.id,
                       p_name: f.get("name"),
                       p_email: f.get("email"),
                       p_method: f.get("method"),
-                      p_position: recipients.length + 1,
+                      p_position: Math.max(0, ...recipients.map(recipient => recipient.position)) + 1,
                     });
                     form.reset();
                     if(saved?.id)setRecipients(current=>current.some(r=>r.id===saved.id)?current:[...current,saved]);
@@ -1806,7 +1819,7 @@ function EnvelopeDetail({
                   Signeringsmetod
                   <select name="method" aria-label="Signeringsmetod" defaultValue="email_approval">
                     {Object.entries(methodLabels).map(([key, label]) => (
-                      <option key={key} value={key}>
+                      <option key={key} value={key} disabled={!enabledMethods.includes(key)}>
                         {label}
                         {!capabilities.find((c) => c.method === key)?.enabled
                           ? " · kontakta oss"
@@ -1815,12 +1828,13 @@ function EnvelopeDetail({
                     ))}
                   </select>
                 </label>
-                <button className="secondary" disabled={busy}>
+                <button className="secondary" disabled={busy || enabledMethods.length === 0}>
                   <Plus size={16} />
                   Lägg till mottagare
                 </button>
               </form>
             )}
+            {recipientEditNotice && <p role="alert">{recipientEditNotice}</p>}
             <div className="actions">
               <button className="primary" disabled={busy} onClick={()=>continueFromRecipients(3)}>
                 Gå till granskning <ArrowRight size={16}/>
