@@ -71,7 +71,10 @@ export function JoinInvitation({ session, children }: {
     catch { }
     useEffect(()=>{try{const v=JSON.parse(localStorage.getItem('al.join')??'{}');if(v.until && v.until<=Date.now())localStorage.removeItem('al.join');}catch{localStorage.removeItem('al.join');}},[]);
     const invitation = /^[a-f0-9]{64}$/.test(token) ? token : saved;
-    return <><section className="panel detail-panel"><h1>Inbjudan till Avtalslänk</h1><p>Logga in med e-postadressen som inbjudan skickades till. Ett nytt konto behöver verifieras via e-post.</p>{op.message && <p role="alert">{op.message}</p>}{session && <><p>Inloggad som {session.user.email}</p><button className="primary" disabled={op.busy || !invitation} onClick={() => op.run(async () => { await accountApi('/v1/team/accept', null, { token: invitation }); localStorage.removeItem('al.join'); location.replace('/'); })}>Acceptera inbjudan</button><button className="secondary" onClick={() => op.run(async () => { const r = await supabase.auth.signOut({ scope: 'local' }); if (r.error)
+    return <><section className="panel detail-panel"><h1>Inbjudan till Avtalslänk</h1><p>Logga in med e-postadressen som inbjudan skickades till. Ett nytt konto behöver verifieras via e-post.</p>{op.message && <p role="alert">{op.message}</p>}{session && <><p>Inloggad som {session.user.email}</p><button className="primary" disabled={op.busy || !invitation} onClick={() => op.run(async () => { const accepted = await accountApi('/v1/team/accept', null, { token: invitation });
+      if (typeof accepted?.organizationId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(accepted.organizationId)) throw Error("INVALID_INVITATION");
+      localStorage.removeItem('al.join');
+      location.replace('/app?arbetsyta=' + encodeURIComponent(accepted.organizationId)); })}>Acceptera inbjudan</button><button className="secondary" onClick={() => op.run(async () => { const r = await supabase.auth.signOut({ scope: 'local' }); if (r.error)
         throw r.error; })}>Byt konto</button></>}{!invitation && <p role="alert">Inbjudningslänken saknas. Öppna länken du fick.</p>}</section>{!session && children}</>;
 }
 export function AccountSecurity() {
