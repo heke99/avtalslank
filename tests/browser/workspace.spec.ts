@@ -429,6 +429,7 @@ test("public recipient: document review and explicit approval, no account requir
   const bytes = await pdf.save(),
     hash = createHash("sha256").update(bytes).digest("hex");
   let approved = false;
+  let documentAttempts = 0;
   const recipient = "11111111-1111-4111-8111-111111111111",
     documentId = "22222222-2222-4222-8222-222222222222",
     fieldId = "33333333-3333-4333-8333-333333333333";
@@ -444,6 +445,8 @@ test("public recipient: document review and explicit approval, no account requir
       };
       if (route.request().method() === "OPTIONS")
         return route.fulfill({ status: 204, headers });
+      if (path.endsWith("/document") && ++documentAttempts === 1)
+        return route.fulfill({ status: 500, headers, body: JSON.stringify({ error: { code: "REQUEST_FAILED" } }) });
       if (path.endsWith("/document"))
         return route.fulfill({
           status: 200,
@@ -506,7 +509,12 @@ test("public recipient: document review and explicit approval, no account requir
   await expect(
     page.getByRole("button", { name: "Godkänn avtal", exact: true }),
   ).toBeDisabled();
-  await page.getByRole("button", { name: "Öppna dokument" }).click();
+  const openDocument = page.getByRole("button", { name: "Öppna dokument kundavtal.pdf" });
+  await openDocument.click();
+  await expect(page.locator(".list-row").getByRole("alert")).toContainText("kundavtal.pdf");
+  await openDocument.click();
+  await expect(page.locator(".list-row").getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Hämta kundavtal.pdf" })).toHaveAttribute("download", "kundavtal.pdf");
   await expect(page.getByText("Öppnat", { exact: true })).toBeVisible();
   await page.getByLabel("Ditt namn *", { exact: true }).fill("Anna Andersson");
   await page.getByLabel("Fullständigt namn *",{exact:true}).fill("Anna Andersson");
