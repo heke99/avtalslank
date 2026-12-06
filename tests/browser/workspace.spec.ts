@@ -804,6 +804,22 @@ test('invitation landing keeps token out of request URL and submits only on acce
  await page.goto('/join/#token='+'b'.repeat(64));await expect(page.getByRole('heading',{name:'Inbjudan till Avtalslänk'})).toBeVisible();expect(accepted).toBe(false);
  await page.getByRole('button',{name:'Acceptera inbjudan'}).click();await expect(page.getByRole('alert')).toContainText('annan verifierad e-postadress');expect(accepted).toBe(true);
 });
+test("my account opens settings and only the separate action signs out", async ({ page }) => {
+  await workspace(page);
+  let logoutRequests = 0;
+  await page.route("**/auth/v1/logout?scope=local", route => {
+    logoutRequests++;
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto("/app");
+  await page.getByRole("button", { name: /Mitt konto/ }).click();
+  await expect(page.getByRole("heading", { name: "Inställningar", exact: true })).toBeVisible();
+  expect(logoutRequests).toBe(0);
+  await page.getByRole("button", { name: "Logga ut", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Logga in", exact: true })).toBeVisible();
+  expect(logoutRequests).toBe(1);
+});
+
 test('account reauthentication, password confirmation and global signout use Auth endpoints',async({page})=>{
  await workspace(page);let reauth=false,changed=false,global=false;
  await page.route('**/auth/v1/reauthenticate',route=>{reauth=true;return route.fulfill({status:200,contentType:'application/json',body:'{}'});});
