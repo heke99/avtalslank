@@ -41,7 +41,7 @@ export default function Signer() {
     [documentError, setDocumentError] = useState<{ id: string; message: string } | null>(null),
     [seen, setSeen] = useState<string[]>([]);
   const [signedName,setSignedName]=useState(""),[personalNumber,setPersonalNumber]=useState("");
-  const decision = useRef<unknown>(null);
+  const decision = useRef<{ intent: "approve" | "decline" } & Record<string, unknown> | null>(null);
   async function request(action: string, body: Record<string, unknown> = {}) {
     const controller=new AbortController();
     const timer=setTimeout(()=>controller.abort(),20000);
@@ -133,7 +133,7 @@ export default function Signer() {
     }
   }
   async function decide(intent: "approve" | "decline") {
-    if (!data) return;
+    if (!data || (decision.current && decision.current.intent !== intent)) return;
     setBusy(true);
     setError("");
     // Freeze the first submitted decision for exact retry after an unknown response.
@@ -334,7 +334,7 @@ export default function Signer() {
                         Öppna: {data.documents.filter(doc => !seen.includes(doc.id)).map(doc => doc.name).join(", ")}.
                       </p>
                     )}
-                    <button
+                    {decision.current?.intent !== "decline" && <button
                       className="primary"
                       disabled={
                         busy || openingDocument !== null ||
@@ -347,23 +347,24 @@ export default function Signer() {
                         : decision.current
                           ? "Försök registrera samma svar igen"
                           : "Godkänn avtal"}
-                    </button>
+                    </button>}
                   </form>
-                  {!decision.current && (
+                  {decision.current?.intent !== "approve" && (
                     <>
-                      <button
+                      {!decision.current && <button
                         className="text-button"
                         disabled={busy}
                         onClick={() => setDeclining(!declining)}
                       >
                         Neka avtalet
-                      </button>
+                      </button>}
                       {declining && (
                         <div className="operation-form">
                           <label>
                             Orsak (valfritt)
                             <textarea
                               maxLength={500}
+                              disabled={busy || Boolean(decision.current)}
                               value={reason}
                               onChange={(e) => setReason(e.target.value)}
                             />
@@ -373,7 +374,7 @@ export default function Signer() {
                             disabled={busy}
                             onClick={() => decide("decline")}
                           >
-                            Bekräfta att jag nekar avtalet
+                            {busy ? "Registrerar…" : decision.current ? "Försök registrera nekandet igen" : "Bekräfta att jag nekar avtalet"}
                           </button>
                         </div>
                       )}
