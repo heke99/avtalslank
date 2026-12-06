@@ -77,7 +77,7 @@ test('mobile navigation, plans and policy tables stay within viewport', async ({
     await page.screenshot({ path: '.verification/public-home-mobile.png', fullPage: true });
 });
 test('guided product tour supports keyboard steps without requests or pretending to send',async({page})=>{
- await page.goto('/');await expect(page.locator('.public-document')).toHaveCount(0);await page.getByRole('tab',{name:'01 Dokument',exact:true}).focus();await page.keyboard.press('ArrowRight');await expect(page.getByRole('tab',{name:'02 Mottagare',exact:true})).toHaveAttribute('aria-selected','true');await expect(page.getByRole('tabpanel')).toContainText('Bestäm vem');await page.getByRole('button',{name:'Nästa steg',exact:true}).click();await expect(page.getByRole('tabpanel')).toContainText('Granska innan');await expect(page.getByRole('button',{name:'Nästa steg',exact:true})).toBeDisabled();await expect(page.getByText('Inget skickas eller sparas.',{exact:false})).toBeVisible();
+ await page.goto('/');await expect(page.locator('.public-document')).toHaveCount(0);await page.getByRole('tab',{name:'Dokument',exact:true}).focus();await page.keyboard.press('ArrowDown');await expect(page.getByRole('tab',{name:'Mottagare',exact:true})).toHaveAttribute('aria-selected','true');await expect(page.getByRole('tabpanel')).toContainText('Bestäm vem');await page.getByRole('button',{name:'Nästa steg',exact:true}).click();await expect(page.getByRole('tabpanel')).toContainText('Granska innan');await expect(page.getByRole('button',{name:'Nästa steg',exact:true})).toBeDisabled();await expect(page.getByText('Inget skickas eller sparas.',{exact:false})).toBeVisible();
 });
 test('API examples switch language and copy the selected server example',async({page,context})=>{
  await context.grantPermissions(['clipboard-read','clipboard-write']);await page.goto('/api');await page.getByLabel('Språk för API-exempel').selectOption('javascript');await expect(page.locator('.api-examples pre')).toContainText('process.env.AVTALSLANK_API_KEY');await page.getByRole('button',{name:'Kopiera API-exempel'}).click();await expect(page.getByRole('status')).toHaveText('Exemplet har kopierats.');expect(await page.evaluate(()=>navigator.clipboard.readText())).toContain('process.env.AVTALSLANK_API_KEY');await page.getByLabel('Språk för API-exempel').selectOption('python');await expect(page.locator('.api-examples pre')).toContainText('urllib.request');
@@ -318,4 +318,88 @@ test("price page omits an empty package table", async ({ page }) => {
   await page.goto("/abonnemang");
   await expect(page.getByText("Kontakta oss för en offert.", { exact: true })).toBeVisible();
   await expect(page.getByRole("columnheader", { name: "Fast pris", exact: true })).toHaveCount(0);
+});
+
+test("mobile menu releases focus, closes on Escape and follows the current page", async ({page}) => {
+    await page.setViewportSize({width: 390, height: 640});
+    await page.goto("/api");
+    const nav = page.getByRole("navigation", {name: "Huvudmeny"});
+    const toggle = page.getByRole("button", {name: / meny$/});
+    await toggle.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Tab");
+    await expect(nav.getByRole("link", {name: "Produkten"})).toBeFocused();
+    await expect(nav.getByRole("link", {name: "För utvecklare"})).toHaveAttribute("aria-current", "page");
+    await page.keyboard.press("Escape");
+    await expect(nav).toBeHidden();
+    await expect(toggle).toBeFocused();
+    await toggle.click();
+    await nav.getByRole("link", {name: "Skapa konto"}).focus();
+    await page.keyboard.press("Tab");
+    await expect(nav).toBeHidden();
+    await toggle.click();
+    await page.setViewportSize({width: 1024, height: 768});
+    await nav.getByRole("link", {name: "Priser"}).focus();
+    await page.setViewportSize({width: 390, height: 640});
+    await expect(nav).toBeHidden();
+    await expect(toggle).toBeFocused();
+    await page.getByRole("link", {name: "Hoppa till innehållet"}).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("main")).toBeFocused();
+});
+
+test("mobile product guide keeps each tab connected to its panel", async ({page}) => {
+    await page.setViewportSize({width: 390, height: 660});
+    await page.goto("/produkt");
+    const tabs = page.getByRole("tablist", {name: "Avtalsgenomgång"});
+    await expect(tabs).toHaveAttribute("aria-orientation", "horizontal");
+    const controls = tabs.getByRole("tab");
+    for (const tab of await controls.all()) {
+        const panel = await tab.getAttribute("aria-controls");
+        await expect(page.locator(`[id="${panel}"]`)).toHaveCount(1);
+    }
+    await controls.first().focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(controls.nth(1)).toBeFocused();
+    await page.getByRole("button", {name: "Nästa steg"}).click();
+    await expect(controls.last()).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("tabpanel", {name: "Granskning"})).toBeFocused();
+});
+
+test("public cookie details preserve interior clicks and restore focus after backdrop dismissal", async ({page}) => {
+    await page.setViewportSize({width: 390, height: 660});
+    await page.goto("/cookies");
+    const opener = page.getByRole("button", {name: "Cookieinställningar"});
+    await opener.click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toHaveAccessibleDescription(/Endast nödvändig lagring/);
+    await dialog.locator(".public-cookie-content").click({position: {x: 4, y: 4}});
+    await expect(dialog).toBeVisible();
+    await page.mouse.click(2, 2);
+    await expect(dialog).toHaveCount(0);
+    await expect(opener).toBeFocused();
+    await expect(page.getByRole("region", {name: "Vad lagras i webbläsaren?"})).toHaveAttribute("tabindex", "0");
+});
+
+test("API example copy ignores an old result after switching language", async ({page}) => {
+    await page.addInitScript(() => {
+        Object.defineProperty(navigator, "clipboard", {value: {
+            writeText: () => new Promise(resolve => {
+                document.addEventListener("finish-copy", resolve, {once: true});
+            }),
+        }});
+    });
+    await page.goto("/api");
+    const copy = page.getByRole("button", {name: "Kopiera API-exempel"});
+    await expect(page.locator(".api-examples pre")).toContainText("$AVTALSLANK_API_KEY");
+    await copy.click();
+    await expect(copy).toHaveAttribute("aria-disabled", "true");
+    await page.getByLabel("Språk för API-exempel").selectOption("python");
+    await page.evaluate(() => document.dispatchEvent(new Event("finish-copy")));
+    await expect(copy).toHaveAttribute("aria-disabled", "false");
+    await expect(page.getByText("Exemplet har kopierats.")).toHaveCount(0);
+    await copy.click();
+    await page.evaluate(() => document.dispatchEvent(new Event("finish-copy")));
+    await expect(page.getByRole("status")).toHaveText("Exemplet har kopierats.");
 });
