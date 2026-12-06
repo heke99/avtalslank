@@ -1835,3 +1835,5 @@ input,select,textarea{border-radius:4px!important;color:#202a35;border-color:#cb
 .pdf-template-form .field-canvas { margin: 0; }
 .pdf-template-form > .primary { justify-self: start; }
 .pdf-template-row { flex-wrap: wrap; }
+
+.workspace-picker { display: grid; gap: 8px; margin: 0 0 12px; }

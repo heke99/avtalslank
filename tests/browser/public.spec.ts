@@ -44,7 +44,7 @@ test('signup requires terms, carries only declared plan metadata, and creates no
     await page.getByRole('button', { name: 'Skapa konto', exact: true }).click();
     await expect(page.getByRole('status')).toContainText('Vi har skickat ett bekräftelsemejl');
     await expect(page.getByRole('heading',{name:'Bekräftelsemejl skickat'})).toBeFocused();
-    await expect(page.locator('form')).toHaveCount(0);
+    await expect(page.locator('form')).toBeHidden();
     await expect(page.getByText(/Kontrollera även skräpposten/)).toBeVisible();
     expect(payload.data).toMatchObject({ account_terms_version: '2026-11-17', account_terms_accepted: true, plan_interest: 'api', registration:{kind:'company',companyName:'Testbolaget',registrationNumber:'5568554884',fullName:'Test Kontakt'} });
     expect(commerce).toEqual([]);
@@ -181,4 +181,53 @@ test("auth errors clear when switching to password recovery and back", async ({ 
 
   await page.getByRole("button", { name: "Tillbaka till inloggning" }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("signup keeps account-type drafts and requires renewed acceptance when the wording changes", async ({ page }) => {
+  await page.goto("/signup");
+  await page.getByLabel("Bolagsnamn").fill("Testbolaget");
+  await page.getByLabel("Organisationsnummer", { exact: true }).fill("556855-4884");
+  await page.getByRole("checkbox").check();
+  await page.getByLabel("Kontotyp").selectOption("personal");
+  await expect(page.getByRole("checkbox")).not.toBeChecked();
+  const personalNumber = page.getByLabel(/Personnummer/);
+  await personalNumber.fill("199001010017");
+  await page.getByRole("checkbox").check();
+  await page.getByLabel("Kontotyp").selectOption("company");
+  await expect(page.getByRole("checkbox")).not.toBeChecked();
+  await expect(page.getByLabel("Bolagsnamn")).toHaveValue("Testbolaget");
+  await expect(page.getByLabel("Organisationsnummer", { exact: true })).toHaveValue("556855-4884");
+  await page.getByLabel("Kontotyp").selectOption("personal");
+  await expect(personalNumber).toHaveValue("199001010017");
+});
+
+test("correcting a signup email preserves company details and clears the password", async ({ page }) => {
+  const submitted: Array<{ email: string; data: { registration: unknown } }> = [];
+  await page.route(auth + "/auth/v1/signup**", route => {
+    const body = route.request().postDataJSON();
+    submitted.push(body);
+    return route.fulfill({ json: { user: { id: "11111111-1111-4111-8111-111111111111", email: body.email }, session: null } });
+  });
+  await page.goto("/signup");
+  await page.getByLabel("Bolagsnamn").fill("Testbolaget");
+  await page.getByLabel("Organisationsnummer", { exact: true }).fill("556855-4884");
+  await page.getByLabel("Kontaktpersonens fullständiga namn").fill("Test Kontakt");
+  const email = page.getByLabel("E-postadress", { exact: true });
+  const password = page.getByLabel("Lösenord", { exact: true });
+  await email.fill("fel@example.invalid");
+  await password.fill("synthetic-test-password");
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Skapa konto", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("fel@example.invalid");
+  await page.getByRole("button", { name: "Ändra e-postadress" }).click();
+  await expect(email).toBeFocused();
+  await expect(password).toHaveValue("");
+  await expect(page.getByLabel("Bolagsnamn")).toHaveValue("Testbolaget");
+  await expect(page.getByLabel("Kontaktpersonens fullständiga namn")).toHaveValue("Test Kontakt");
+  await email.fill("ratt@example.invalid");
+  await password.fill("synthetic-test-password");
+  await page.getByRole("button", { name: "Skapa konto", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("ratt@example.invalid");
+  expect(submitted.map(item => item.email)).toEqual(["fel@example.invalid", "ratt@example.invalid"]);
+  expect(submitted[1].data.registration).toEqual(submitted[0].data.registration);
 });

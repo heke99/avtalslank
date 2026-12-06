@@ -130,3 +130,16 @@ Den här omgången omfattar 15 register-ID:n. Lokal verifiering körs med `npm r
 UI-32, UI-40 och UI-41 visar inbjudans roll och tidsfrist, behåller föregående inbjudningslänk vid en senare misslyckad begäran och visar tomt sökresultat för kontakter. UI-49–51 ger fokus på mallnamnet, visar sparfel i dialogen och bekräftar borttagning. UI-34, UI-59, UI-60 och UI-67 visar mottagarstatus, uppdaterar mottagare och avtal tillsammans, visar utkastbesked endast för utkast och spärrar samtidiga leveransuppdateringar.
 
 `npm run verify` klarade 124 prov och produktionsbygget. Sju riktade Chromium-prov kördes med simulerade serversvar.
+
+### Fjärde omgången
+
+15 register-ID:n har egna riktade Chromium-prov eller täcks av ett gemensamt flödesprov.
+
+| Fynd | Rättning och prov |
+| --- | --- |
+| UI-08, UI-10, UI-61 | Val av arbetsyta och skapande av företag har egna åtgärder. Företagsflikarna har tangentbordsstöd och namngiven panel. Avtalsdetaljen återgår till rätt lista och återställer fokus. |
+| UI-12, UI-27, UI-29, UI-30, UI-33 | Kontaktfel påverkar inte Team. Påbörjat avtalsnamn och kontaktuppgifter finns kvar vid navigering inom respektive flöde. Sparat företagsnamn uppdateras direkt och tidigare hämtade aktivitetssidor behålls vid flikbyte. |
+| UI-53, UI-54, UI-55 | Uppgifter för respektive kontotyp återställs vid typbyte. Ändrad villkorstext kräver ny markering. Korrigering av e-postadress behåller andra inmatade uppgifter och rensar lösenordet. |
+| UI-74, UI-75, UI-76, UI-78 | Mallfält kräver komplett rollmappning. E-post skiljer mottagare med samma namn. Förhandsvisningen går till det tillämpade fältets dokument och sida. Fältsteget visar när dokumentkontrollen pågår. |
+
+Den här omgången ändrar webben. Riktade Chromium-prov använder simulerade svar.
