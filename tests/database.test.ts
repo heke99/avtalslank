@@ -901,7 +901,22 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         }),
         /UPLOAD_CONFLICT/,
       );
+      await assert.rejects(
+        flow(connected, "register_document", {...payload,name:"different.pdf"}),
+        /UPLOAD_CONFLICT/,
+      );
+      await actor(a);
+      const registerFromWeb = (name: string) => one(
+        'select public.al_register_document($1,$2,$3,$4,$5,$6) data',
+        [oa,connected,docId,name,payload.sha256,payload.byteSize],
+      );
+      assert.equal((await registerFromWeb(payload.name)).data.id,docId);
+      await assert.rejects(registerFromWeb("different.pdf"),/UPLOAD_CONFLICT/);
+      await actor(b);
+      await assert.rejects(registerFromWeb(payload.name),/ACCESS_DENIED/);
       await db.exec("reset role");
+      assert.equal((await one("select count(*)::int n from al_private.jobs where document_id=$1",[docId])).n,1);
+      assert.equal((await one("select count(*)::int n from public.al_events where envelope_id=$1 and kind='document.uploaded' and metadata->>'document_id'=$2",[connected,docId])).n,1);
       await db.query(
         "update public.al_documents set status='ready',page_count=1 where id=$1",
         [docId],

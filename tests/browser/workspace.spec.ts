@@ -722,6 +722,39 @@ test('invalid upload gives a specific PDF error and resets the upload state for 
  await workspace(page);await page.getByRole('button',{name:'Nytt avtal',exact:true}).click();await page.getByLabel('Avtalets namn').fill('PDF-kontroll');await page.getByRole('button',{name:'Skapa avtal'}).click();await page.getByLabel('Ladda upp PDF').setInputFiles({name:'invalid.pdf',mimeType:'application/pdf',buffer:Buffer.from('not a pdf')});await expect(page.getByRole('alert')).toContainText('giltig PDF-fil');await expect(page.getByText('Välj en PDF att ladda upp',{exact:true})).toBeVisible();await expect(page.getByLabel('Ladda upp PDF')).toBeEnabled();
 });
 
+test('a lost document registration response can be retried without uploading the PDF again',async({page})=>{
+  await workspace(page);
+  const {PDFDocument}=await import('pdf-lib');
+  const pdf=await PDFDocument.create();
+  pdf.addPage();
+  let uploads=0;
+  let registration: Record<string,unknown> | undefined;
+  await page.route('**/storage/v1/object/al-documents/**',route=>{
+    uploads++;
+    return route.fulfill({json:{Key:'synthetic-upload'}});
+  });
+  await page.route('**/rest/v1/rpc/al_register_document',route=>{
+    const body=route.request().postDataJSON();
+    if(!registration){
+      registration=body;
+      return route.abort();
+    }
+    expect(body).toEqual(registration);
+    return route.fulfill({json:{
+      id:body.p_id,name:body.p_name,byte_size:body.p_byte_size,status:'pending_scan',
+    }});
+  });
+  await page.getByRole('button',{name:'Nytt avtal',exact:true}).click();
+  await page.getByLabel('Avtalets namn').fill('Återupptagbart dokument');
+  await page.getByRole('button',{name:'Skapa avtal',exact:true}).click();
+  await page.getByLabel('Ladda upp PDF').setInputFiles({
+    name:'syntetiskt.pdf',mimeType:'application/pdf',buffer:Buffer.from(await pdf.save()),
+  });
+  await page.getByRole('button',{name:'Försök spara dokumentet igen'}).click();
+  await expect(page.getByText('syntetiskt.pdf',{exact:true})).toBeVisible();
+  expect(uploads).toBe(1);
+});
+
 test('key creation, filtering, atomic rotation presentation and bulk revocation',async({page})=>{
  await workspace(page);await page.getByRole('button',{name:'API & integration',exact:true}).click();
  await expect(page.getByRole('button',{name:'Återkalla alla nycklar',exact:true})).toBeEnabled();

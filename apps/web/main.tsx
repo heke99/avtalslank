@@ -132,7 +132,14 @@ const date = (s: string) =>
     month: "short",
     year: "numeric",
   }).format(new Date(s));
-async function uploadAgreementPdf(file:File,orgId:string,envelopeId:string,stage:(message:string)=>void=()=>{}){
+type AgreementPdfRegistration = { p_org: string; p_envelope: string; p_id: string; p_name: string; p_sha256: string; p_byte_size: number };
+async function uploadAgreementPdf(
+  file: File,
+  orgId: string,
+  envelopeId: string,
+  stage: (message: string) => void = () => {},
+  onStored?: (registration: AgreementPdfRegistration) => void,
+) {
   stage("Läser PDF-filen…");
   const name=safePdfFilename(file.name);
   if(file.size>10485760)throw Error("DOCUMENT_TOO_LARGE");
@@ -149,7 +156,9 @@ async function uploadAgreementPdf(file:File,orgId:string,envelopeId:string,stage
   ));
   if(error)throw error;
   stage("Sparar dokumentuppgifterna…");
-  return rpc<Document>("al_register_document",{p_org:orgId,p_envelope:envelopeId,p_id:id,p_name:name,p_sha256:hash,p_byte_size:file.size});
+  const registration = {p_org:orgId,p_envelope:envelopeId,p_id:id,p_name:name,p_sha256:hash,p_byte_size:file.size};
+  onStored?.(registration);
+  return rpc<Document>("al_register_document",registration);
 }
 function App() {
   const [session, setSession] = useState<Session | null>(null),
@@ -1165,6 +1174,15 @@ function EnvelopeDetail({
   }
   const draftForm=useRef<HTMLFormElement>(null);
   const [uploadStage,setUploadStage]=useState('');
+  const [pendingRegistration, setPendingRegistration] = useState<AgreementPdfRegistration | null>(null);
+  const retryRegistration = pendingRegistration?.p_org === orgId && pendingRegistration.p_envelope === e.id
+    ? pendingRegistration : null;
+
+  function recordUploadedDocument(document: Document) {
+    setPendingRegistration(null);
+    setDocuments(current => current.some(existing => existing.id === document.id) ? current : [...current, document]);
+    setPriceHash('');
+  }
   const [priceHash,setPriceHash]=useState('');
   useEffect(()=>setPriceHash(''),[e.generation]);
   const dirty=e.status==='draft'&&(title!==e.title||message!==e.message||sequential!==e.sequential||expiresDays!==e.expires_days||fieldsDirty);
@@ -1269,15 +1287,15 @@ function EnvelopeDetail({
                   aria-label="Ladda upp PDF"
                   type="file"
                   accept="application/pdf,.pdf"
-                  disabled={busy}
+                  disabled={busy || Boolean(retryRegistration)}
                   onChange={(event) => {
                     const file = event.target.files?.[0];
                     if (!file) return;
                     action(async () => {
                       try{
                         if (file.size + documents.reduce((total, document) => total + document.byte_size,0)>52428800) throw Error("DOCUMENT_TOTAL_LIMIT");
-                        await uploadAgreementPdf(file,orgId,e.id,setUploadStage);
-                        await load();
+                        const uploaded = await uploadAgreementPdf(file,orgId,e.id,setUploadStage,setPendingRegistration);
+                        recordUploadedDocument(uploaded);
                       }finally{setUploadStage("");}
                     });
                     event.target.value = "";
@@ -1285,6 +1303,18 @@ function EnvelopeDetail({
                 />
               </label>
             )}
+            {!locked && retryRegistration && <div className="actions">
+              <button type="button" className="secondary" disabled={busy} onClick={() => action(async () => {
+                const uploaded = await rpc<Document>("al_register_document",retryRegistration);
+                recordUploadedDocument(uploaded);
+              })}>Försök spara dokumentet igen</button>
+              <button type="button" className="secondary" disabled={busy} onClick={() => action(async () => {
+                await load();
+                setPendingRegistration(null);
+              })}>
+                Avbryt försöket
+              </button>
+            </div>}
             {documents.map((d) => (
               <div className="list-row" key={d.id}>
                 <DocumentTools
