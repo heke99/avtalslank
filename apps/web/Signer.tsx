@@ -1,3 +1,4 @@
+import { signedDocumentName } from "../../packages/signing/src/download-name";
 import {signingDecisionFits} from "../../packages/signing/src/decision";
 import { normalizePersonalNumber } from "../../packages/signing/src/identity";
 import React, { useEffect, useRef, useState } from "react";
@@ -224,7 +225,7 @@ export default function Signer() {
       const url = URL.createObjectURL(await r.blob());
       const a = document.createElement("a");
       a.href = url;
-      a.download = documentId === "evidence" ? "bevisarkiv.zip" : "signerat-avtal.pdf";
+      a.download = documentId === "evidence" ? "bevisarkiv.zip" : signedDocumentName(documentId, data?.documents ?? []);
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
