@@ -3,7 +3,7 @@ import { z } from "zod";
 import { draftSchema } from "../../../packages/domain/src/index.ts";
 import { pdfAttachment, signedDocumentName } from "../../../packages/signing/src/download-name.ts";
 import {finalPdf,type SigningField} from "../../../packages/signing/src/index.ts";
-import {signingDecisionFits} from "../../../packages/signing/src/decision.ts";
+import { maxSignerDecisionRequestBytes, signingDecisionFits } from "../../../packages/signing/src/decision.ts";
 import { normalizePersonalNumber, forwardedNetwork } from "../../../packages/signing/src/identity.ts";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.110.7";
 import { sha256Hex } from "../../../packages/crypto/src/hash.ts";
@@ -66,7 +66,7 @@ export async function publicSigning(
   if (!match) return null;
   if (req.method !== "POST") throw Error("INVALID_BODY");
   const body = JSON.parse(
-    new TextDecoder().decode(await boundedBytes(req, 16384)),
+    new TextDecoder().decode(await boundedBytes(req, match[1] === "decide" ? maxSignerDecisionRequestBytes : 16384)),
   );
   if (
     !body ||
