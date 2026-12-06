@@ -1497,7 +1497,7 @@ function EnvelopeDetail({
   orgId,
   capabilities,
   busy,
-  action,
+  action: runAction,
   back,
   backLabel,
   onSaved,onDirty,
@@ -1512,6 +1512,22 @@ function EnvelopeDetail({
   backLabel: string;
   onSaved: (v: Envelope) => void;
 }) {
+  const actionPending = useRef(false);
+  async function action(operation: () => Promise<void>) {
+    if (actionPending.current) return;
+    actionPending.current = true;
+    try { await runAction(operation); }
+    finally { actionPending.current = false; }
+  }
+  const [recipientEdits,setRecipientEdits] = useState<ReadonlySet<string>>(() => new Set());
+  const setRecipientDirty = React.useCallback((id: string, dirty: boolean) => {
+    setRecipientEdits(current => {
+      if (current.has(id) === dirty) return current;
+      const next = new Set(current);
+      if (dirty) next.add(id); else next.delete(id);
+      return next;
+    });
+  }, []);
   const [previewCache] = useState(createPdfPreviewCache);
   useEffect(() => () => previewCache.clear(), [previewCache]);
   const [step, setStep] = useState(e.status === "draft" ? 0 : 3),
@@ -1547,6 +1563,7 @@ function EnvelopeDetail({
   const [companyRefreshError, setCompanyRefreshError] = useState("");
   function goStep(next: number) {
     if (next === step || companyOperation.current) return;
+    if (step === 1 && recipientEdits.size && !confirm("Vill du lämna mottagarsteget och kasta osparade ändringar?")) return;
     if (fieldsDirty && !confirm("Dokumentfälten är inte sparade. Lämna steget och kasta ändringarna?")) return;
     if (step === 3) setPriceHash("");
     setFieldsDirty(false);
@@ -1596,7 +1613,7 @@ function EnvelopeDetail({
   }
   const [priceHash,setPriceHash]=useState('');
   useEffect(()=>setPriceHash(''),[e.generation]);
-  const dirty=e.status==='draft'&&(title!==e.title||message!==e.message||sequential!==e.sequential||expiresDays!==e.expires_days||fieldsDirty);
+  const dirty=e.status==='draft'&&(title!==e.title||message!==e.message||sequential!==e.sequential||expiresDays!==e.expires_days||fieldsDirty||recipientEdits.size>0);
   useEffect(()=>{onDirty(dirty);return()=>onDirty(false);},[dirty,onDirty]);
   useEffect(()=>{const leave=(event:BeforeUnloadEvent)=>{if(dirty){event.preventDefault();event.returnValue='';}};const save=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'&&draftForm.current){event.preventDefault();if(!busy)draftForm.current.requestSubmit();}};window.addEventListener('beforeunload',leave);window.addEventListener('keydown',save);return()=>{window.removeEventListener('beforeunload',leave);window.removeEventListener('keydown',save);};},[dirty,busy]);
   async function loadDocuments(requireCurrent = false) {
@@ -1939,6 +1956,7 @@ function EnvelopeDetail({
                     envelopeId={e.id}
                     recipient={r}
                     recipients={recipients}
+                    onDirty={setRecipientDirty}
                     enabledMethods={enabledMethods}
                     action={action}
                     reload={reloadAfterEdit}
@@ -1952,7 +1970,7 @@ function EnvelopeDetail({
                 orgId={orgId}
                 onPick={contact => {
                   const form = recipientForm.current;
-                  if (!form) return;
+                  if (!form || busy || actionPending.current) return;
                   const name = form.elements.namedItem("name");
                   const email = form.elements.namedItem("email");
                   if (name instanceof HTMLInputElement && email instanceof HTMLInputElement) {
@@ -1975,16 +1993,19 @@ function EnvelopeDetail({
                   action(async () => {
                     const method = String(f.get("method") ?? "");
                     if (!enabledMethods.includes(method)) throw Error("SIGNING_METHOD_NOT_READY");
+                    const name = String(f.get("name") ?? "").trim();
+                    if (name.length < 2) throw Error("RECIPIENT_NAME_REQUIRED");
                     const saved=await rpc<Recipient>("al_add_recipient", {
                       p_org: orgId,
                       p_envelope: e.id,
-                      p_name: f.get("name"),
-                      p_email: f.get("email"),
+                      p_name: name,
+                      p_email: String(f.get("email") ?? "").trim(),
                       p_method: f.get("method"),
                       p_position: Math.max(0, ...recipients.map(recipient => recipient.position)) + 1,
                     });
+                    if (!saved?.id || typeof saved.name !== "string" || typeof saved.email !== "string") throw Error("INVALID_RESPONSE");
                     form.reset();
-                    if(saved?.id)setRecipients(current=>current.some(r=>r.id===saved.id)?current:[...current,saved]);
+                    setRecipients(current=>current.some(r=>r.id===saved.id)?current:[...current,saved]);
                     setPriceHash("");
                     if(advance!==null)goStep(advance);
                     await reloadAfterEdit();
@@ -1994,16 +2015,16 @@ function EnvelopeDetail({
                 <div className="two-columns">
                   <label>
                     Namn
-                    <input name="name" required minLength={2} maxLength={120} />
+                    <input name="name" required minLength={2} maxLength={120} disabled={busy}/>
                   </label>
                   <label>
                     E-post
-                    <input name="email" type="email" required maxLength={254} />
+                    <input name="email" type="email" required maxLength={254} disabled={busy}/>
                   </label>
                 </div>
                 <label>
                   Signeringsmetod
-                  <select name="method" aria-label="Signeringsmetod" defaultValue="email_approval">
+                  <select name="method" aria-label="Signeringsmetod" defaultValue="email_approval" disabled={busy}>
                     {Object.entries(methodLabels).map(([key, label]) => (
                       <option key={key} value={key} disabled={!enabledMethods.includes(key)}>
                         {label}

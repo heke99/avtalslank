@@ -50,7 +50,9 @@ export function downloadJson(name: string, data: unknown) {
 }
 async function confirmFieldRemoval(orgId: string, envelopeId: string, key: "recipientId" | "documentId", id: string, name: string) {
   const snapshot = await envelopeApi(orgId, envelopeId, "prepare");
-  const fields: Array<{ label: string; page: number; recipientId: string; documentId: string }> = snapshot.envelope.fields ?? [];
+  const fields: Array<{label: string; page: number; recipientId: string; documentId: string}> = snapshot?.envelope?.fields;
+  if (!Array.isArray(fields) || fields.some(field => typeof field?.[key] !== "string"
+    || typeof field.label !== "string" || !Number.isInteger(field.page) || field.page < 0)) throw Error("INVALID_RESPONSE");
   const affected = fields.filter(field => field[key] === id);
   if (!affected.length) return true;
   const labels = affected.map(field => `• ${field.label} (sida ${field.page + 1})`).join("\n");
@@ -66,6 +68,7 @@ export function RecipientTools({
   reload,
   action,
   busy,
+  onDirty,
 }: {
   orgId: string;
   envelopeId: string;
@@ -75,19 +78,41 @@ export function RecipientTools({
   reload: () => Promise<void>;
   action: Action;
   busy: boolean;
+  onDirty: (id: string, dirty: boolean) => void;
 }) {
   const [editing, setEditing] = useState<Recipient | null>(null);
+  const [values,setValues] = useState({name:"",email:"",method:""});
+  const editButton = useRef<HTMLButtonElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const restoreEditFocus = useRef(false);
+  const changed = Boolean(editing && (values.name !== editing.name || values.email !== editing.email || values.method !== editing.method));
+  useEffect(() => {
+    onDirty(r.id,changed);
+    return () => onDirty(r.id,false);
+  }, [r.id,changed,onDirty]);
+  useEffect(() => { if (editing) nameInput.current?.focus(); }, [editing]);
+  useEffect(() => {
+    if (!editing && !busy && restoreEditFocus.current) {
+      restoreEditFocus.current = false;
+      editButton.current?.focus();
+    }
+  }, [editing,busy]);
+  function closeEditor() {
+    restoreEditFocus.current = true;
+    setEditing(null);
+  }
   const base = { p_org: orgId, p_envelope: envelopeId };
   return (
     <div className="operation-tools">
       <button
         className="secondary"
-        disabled={busy || recipients[0]?.id === r.id}
+        disabled={busy || Boolean(editing) || recipients.findIndex(item => item.id === r.id) <= 0}
         aria-label={`Flytta upp ${r.name}`}
         onClick={() =>
           action(async () => {
             const ids = recipients.map((x) => x.id);
             const i = ids.indexOf(r.id);
+            if (i <= 0) return;
             [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]];
             await rpc("al_reorder_recipients", { ...base, p_ids: ids });
             await reload();
@@ -99,13 +124,21 @@ export function RecipientTools({
       <button
         className="secondary"
         disabled={busy}
-        onClick={() => setEditing(editing ? null : r)}
+        ref={editButton}
+        onClick={() => {
+          if (editing) {
+            if (!changed || confirm("Vill du stänga redigeringen och kasta ändringarna?")) closeEditor();
+            return;
+          }
+          setValues({name:r.name,email:r.email,method:r.method});
+          setEditing(r);
+        }}
       >
         {editing ? "Stäng redigering" : "Redigera"}
       </button>
       <button
         className="secondary"
-        disabled={busy}
+        disabled={busy || Boolean(editing)}
         onClick={() =>
           action(async () => {
             if (!await confirmFieldRemoval(orgId, envelopeId, "recipientId", r.id, r.name)) return;
@@ -122,21 +155,24 @@ export function RecipientTools({
           id={`recipient-edit-${r.id}`}
           onSubmit={(ev) => {
             ev.preventDefault();
-            const f = new FormData(ev.currentTarget);
             action(async () => {
-              const method = String(f.get("method") ?? "");
+              const {method} = values;
+              const name = values.name.trim();
+              const email = values.email.trim();
+              if (name.length < 2) throw Error("RECIPIENT_NAME_REQUIRED");
               if (!enabledMethods.includes(method)) throw Error("SIGNING_METHOD_NOT_READY");
-              await rpc("al_edit_recipient_checked", {
+              const saved = await rpc<Recipient>("al_edit_recipient_checked", {
                 ...base,
                 p_id: r.id,
                 p_original_name: editing.name,
                 p_original_email: editing.email,
                 p_original_method: editing.method,
-                p_name: f.get("name"),
-                p_email: f.get("email"),
+                p_name: name,
+                p_email: email,
                 p_method: method,
               });
-              setEditing(null);
+              if (saved?.id !== r.id) throw Error("INVALID_RESPONSE");
+              closeEditor();
               await reload();
             });
           }}
@@ -145,7 +181,9 @@ export function RecipientTools({
             Namn
             <input
               name="name"
-              defaultValue={editing.name}
+              ref={nameInput}
+              disabled={busy}
+              value={values.name} onChange={event => setValues(current => ({...current,name:event.target.value}))}
               required
               minLength={2}
               maxLength={120}
@@ -156,14 +194,15 @@ export function RecipientTools({
             <input
               name="email"
               type="email"
-              defaultValue={editing.email}
+              disabled={busy}
+              value={values.email} onChange={event => setValues(current => ({...current,email:event.target.value}))}
               required
               maxLength={254}
             />
           </label>
           <label>
             Signeringsmetod
-            <select name="method" aria-label="Signeringsmetod" defaultValue={editing.method}>
+            <select name="method" aria-label="Signeringsmetod" disabled={busy} value={values.method} onChange={event => setValues(current => ({...current,method:event.target.value}))}>
               {Object.entries(methodLabels).map(([k, v]) => (
                 <option value={k} key={k} disabled={!enabledMethods.includes(k)}>
                   {v}
@@ -171,7 +210,7 @@ export function RecipientTools({
               ))}
             </select>
           </label>
-          <button className="primary" disabled={busy || enabledMethods.length === 0}>
+          <button className="primary" disabled={busy || !changed || !enabledMethods.includes(values.method)}>
             Spara mottagare
           </button>
         </form>
@@ -206,6 +245,18 @@ export function DocumentTools({
   busy: boolean;
 }) {
   const [preview, setPreview] = useState<string | null>(null);
+  const previewVersion = useRef(0);
+  const previewButton = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    setPreview(null);
+    return () => {previewVersion.current++;};
+  }, [orgId,envelopeId,d.id,d.storage_path,d.sha256,d.status]);
+  useEffect(() => {if (preview) closeButton.current?.focus();}, [preview]);
+  function closePreview() {
+    setPreview(null);
+    previewButton.current?.focus();
+  }
   useEffect(
     () => () => {
       if (preview) URL.revokeObjectURL(preview);
@@ -216,18 +267,22 @@ export function DocumentTools({
     <div className="operation-tools">
       <button
         className="secondary"
-        disabled={busy || d.status !== "ready"}
+        ref={previewButton}
+        disabled={busy || d.status !== "ready" || Boolean(preview)}
         onClick={() =>
           action(async () => {
+            const version = ++previewVersion.current;
             const { data, error } = await bounded(supabase.storage
               .from("al-documents")
               .download(d.storage_path));
+            if (version !== previewVersion.current) return;
             if (error) throw error;
             if (
               (await sha256Hex(new Uint8Array(await bounded(data.arrayBuffer())))) !==
               d.sha256
             )
-              throw new Error("Dokumentets kontrollsumma stämmer inte.");
+              throw Error("DOCUMENT_PREVIEW_HASH_MISMATCH");
+            if (version !== previewVersion.current) return;
             setPreview(
               URL.createObjectURL(
                 new Blob([data], { type: "application/pdf" }),
@@ -246,6 +301,7 @@ export function DocumentTools({
               p_envelope: envelopeId,
               p_id: d.id,
             });
+            if (document?.id !== d.id || document.status !== "pending_scan") throw Error("INVALID_RESPONSE");
             onRescan(document);
           })
         }>Försök kontrollera PDF igen</button>
@@ -270,8 +326,8 @@ export function DocumentTools({
         </button>
       )}
       {preview && (
-        <div className="pdf-preview">
-          <button className="secondary" onClick={() => setPreview(null)}>
+        <div className="pdf-preview" onKeyDown={event => {if (event.key === "Escape") closePreview();}}>
+          <button ref={closeButton} className="secondary" onClick={closePreview}>
             Stäng förhandsvisning
           </button>
           <iframe title={`PDF: ${d.name}`} src={preview} />
@@ -299,6 +355,14 @@ export function DuplicateDraft({
   busy: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [awaitingOutcome,setAwaitingOutcome] = useState(false);
+  const mounted = useRef(true);
+  const formInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {mounted.current = false;};
+  }, []);
+  useEffect(() => {if (open) formInput.current?.focus();}, [open]);
   return (
     <>
       <button
@@ -313,15 +377,27 @@ export function DuplicateDraft({
           className="operation-form"
           onSubmit={(e) => {
             e.preventDefault();
-            const f = new FormData(e.currentTarget);
+            if (awaitingOutcome) return;
+            const copyTitle = String(new FormData(e.currentTarget).get("title") ?? "").trim();
             action(async () => {
-              const v = await rpc("al_duplicate_draft", {
+              if (copyTitle.length < 2) throw Error("DRAFT_COPY_NAME_REQUIRED");
+              try {
+                const v = await rpc<{id:string;organization_id:string;status:string}>("al_duplicate_draft", {
                 p_org: orgId,
                 p_envelope: envelopeId,
-                p_title: f.get("title"),
+                p_title: copyTitle,
               });
-              setOpen(false);
-              onSaved(v);
+                if (!mounted.current) return;
+                if (!v?.id || v.id === envelopeId || v.organization_id !== orgId || v.status !== "draft") throw Error("INVALID_RESPONSE");
+                setOpen(false);
+                onSaved(v);
+              } catch (reason) {
+                if (mounted.current) {
+                  const failure = reason as {message?: string;code?: string};
+                  if (!failure.code || ["REQUEST_TIMEOUT","NETWORK_ERROR","INVALID_RESPONSE"].includes(failure.message ?? "")) setAwaitingOutcome(true);
+                }
+                throw reason;
+              }
             });
           }}
         >
@@ -332,14 +408,17 @@ export function DuplicateDraft({
           <label>
             Nytt avtalsnamn
             <input
+              ref={formInput}
               name="title"
+              disabled={busy || awaitingOutcome}
               defaultValue={(title + " – kopia").slice(0, 160)}
               required
               minLength={2}
               maxLength={160}
             />
           </label>
-          <button className="primary" disabled={busy}>
+          {awaitingOutcome && <p role="status">Kopieringen kunde inte bekräftas. Kontrollera avtalslistan innan du skapar en ny kopia.</p>}
+          <button className="primary" disabled={busy || awaitingOutcome}>
             Skapa kopia
           </button>
         </form>
