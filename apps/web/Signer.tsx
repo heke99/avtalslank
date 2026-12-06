@@ -42,6 +42,9 @@ export default function Signer() {
     [documentError, setDocumentError] = useState<{ id: string; message: string } | null>(null),
     [seen, setSeen] = useState<string[]>([]);
   const [signedName,setSignedName]=useState(""),[personalNumber,setPersonalNumber]=useState("");
+  const [identityError, setIdentityError] = useState<"name" | "number" | null>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const numberInput = useRef<HTMLInputElement>(null);
   const decision = useRef<{ intent: "approve" | "decline" } & Record<string, unknown> | null>(null);
   async function request(action: string, body: Record<string, unknown> = {}) {
     const controller=new AbortController();
@@ -137,13 +140,25 @@ export default function Signer() {
   }
   async function decide(intent: "approve" | "decline") {
     if (!data || (decision.current && decision.current.intent !== intent)) return;
-    setBusy(true);
     setError("");
+    setIdentityError(null);
+    let normalizedNumber = "";
     // Freeze the first submitted decision for exact retry after an unknown response.
     if (!decision.current && intent === "approve") {
-      try {normalizePersonalNumber(personalNumber);if(signedName.trim().length<2)throw Error("INVALID_SIGNER_IDENTITY");}
-      catch {setError("Ange fullständigt namn och ett giltigt personnummer med tolv siffror (ÅÅÅÅMMDDNNNN).");setBusy(false);return;}
+      if (signedName.trim().length < 2) {
+        setIdentityError("name");
+        nameInput.current?.focus();
+        return;
+      }
+      try {
+        normalizedNumber = normalizePersonalNumber(personalNumber);
+      } catch {
+        setIdentityError("number");
+        numberInput.current?.focus();
+        return;
+      }
     }
+    setBusy(true);
     if (!decision.current)
       decision.current = {
         intent,
@@ -151,7 +166,7 @@ export default function Signer() {
         consentVersion: "email-approval-v1",
         consent: !!consent,
         values: intent === "approve" ? values : {},
-        ...(intent === "approve" ? {identity:{name:signedName.trim(),personalNumber:normalizePersonalNumber(personalNumber)}} : {}),
+        ...(intent === "approve" ? {identity:{name:signedName.trim(),personalNumber:normalizedNumber}} : {}),
         ...(intent === "decline" ? { reason } : {}),
       };
     if(!signingDecisionFits(decision.current)){
@@ -315,8 +330,14 @@ export default function Signer() {
                       disabled={busy || Boolean(decision.current)}
                       className="signer-fields"
                     >
-                      <label>Fullständigt namn *<input autoComplete="name" required maxLength={120} value={signedName} onChange={e=>setSignedName(e.target.value)}/></label>
-                      <label>Personnummer (ÅÅÅÅMMDDNNNN) *<input inputMode="numeric" required value={personalNumber} onChange={e=>setPersonalNumber(e.target.value)}/></label>
+                      <label>Fullständigt namn *<input ref={nameInput} autoComplete="name" required maxLength={120} value={signedName}
+                        aria-invalid={identityError === "name" || undefined} aria-describedby={identityError === "name" ? "signer-name-error" : undefined}
+                        onChange={e => { setSignedName(e.target.value); if (identityError === "name") setIdentityError(null); }}/></label>
+                      {identityError === "name" && <p id="signer-name-error" role="alert">Ange fullständigt namn.</p>}
+                      <label>Personnummer (ÅÅÅÅMMDDNNNN) *<input ref={numberInput} inputMode="numeric" required value={personalNumber}
+                        aria-invalid={identityError === "number" || undefined} aria-describedby={identityError === "number" ? "signer-number-error" : undefined}
+                        onChange={e => { setPersonalNumber(e.target.value); if (identityError === "number") setIdentityError(null); }}/></label>
+                      {identityError === "number" && <p id="signer-number-error" role="alert">Ange ett giltigt personnummer med tolv siffror.</p>}
                       <p>Uppgifterna anges av dig och verifieras inte med e-legitimation. Namn och personnummer tas med i det signerade dokumentet och bevisarkivet. Tidpunkt och eventuell vidarebefordrad IP-adress registreras också.</p>
                       {data.fields.map((f) => (
                         <label key={f.id}>
