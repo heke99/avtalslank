@@ -302,6 +302,15 @@ export function signingInvitation(
     html: `<!doctype html><html lang="sv"><body><p>Hej ${escapeHtml(input.name)},</p><p>Du har fått avtalet <strong>${escapeHtml(input.title)}</strong> för signering.</p><p><a href="${escapeHtml(url.href)}">Öppna avtalet</a></p><p>Länken gäller till ${escapeHtml(expiry)}.</p><p>Avtalslänk · Trafexa Nordic AB</p></body></html>`,
   };
 }
+export function retryAfterSeconds(header: string | null, now: number): number {
+  const value = header?.trim() ?? "";
+  if (/^\d+$/.test(value)) return Math.min(Number(value), 86400);
+  const instant = /GMT$/i.test(value) ? Date.parse(value) : NaN;
+  return Number.isFinite(instant)
+    ? Math.min(86400, Math.max(0, Math.ceil((instant - now) / 1000)))
+    : 0;
+}
+
 export function retryDelivery(
   attempt: number,
   outcome: "temporary" | "permanent" | "unknown" | "accepted",

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { apiErrorStatus } from "../supabase/functions/avtalslank-api/error-status.ts";
 import { PDFDocument } from "pdf-lib";
 import { sha256Hex } from "../packages/crypto/src/hash.ts";
 import {
@@ -13,6 +14,7 @@ import {
   documentSetHash,
   signingInvitation,
   retryDelivery,
+  retryAfterSeconds,
   finalPdf,
   evidencePackage,
   workerReadiness,
@@ -206,6 +208,22 @@ test("unknown delivery outcome requires reconciliation, no blind resend", () => 
     retryDelivery(1, "temporary", 0, 120).retryAt,
     "1970-01-01T00:02:00.000Z",
   );
+});
+test("temporary signing unavailability remains retryable and client errors remain 4xx", () => {
+  assert.equal(apiErrorStatus("SIGNING_WORKER_NOT_READY"), 503);
+  assert.equal(apiErrorStatus("VERSION_CONFLICT"), 409);
+  assert.equal(apiErrorStatus("INVALID_LINKS"), 400);
+});
+test("mail retry accepts seconds and HTTP dates and bounds the provider delay", () => {
+  const now = Date.parse("2026-12-06T15:00:00Z");
+  assert.equal(retryAfterSeconds("120", now), 120);
+  assert.equal(retryAfterSeconds("Sun, 06 Dec 2026 15:02:00 GMT", now), 120);
+  assert.equal(retryAfterSeconds("Sun, 06 Dec 2026 14:59:00 GMT", now), 0);
+  assert.equal(retryAfterSeconds("invalid", now), 0);
+  assert.equal(retryAfterSeconds("999999999", now), 86400);
+  assert.equal(retryDelivery(1, "temporary", now, retryAfterSeconds("Sun, 06 Dec 2026 15:02:00 GMT", now)).retryAt,
+    "2026-12-06T15:02:00.000Z");
+  assert.equal(retryDelivery(1, "unknown", now).status, "reconcile");
 });
 test("final PDF preserves original, checks hash and renders a separate result", async () => {
   const bytes = await original(),

@@ -842,7 +842,7 @@ test('sender reminder shows queue acceptance and cooldown errors',async({page})=
  const envelopeId='33333333-3333-4333-8333-333333333333',recipientId='55555555-5555-4555-8555-555555555555';
  await workspace(page,[{id:envelopeId,organization_id:org,title:'Pågående avtal',status:'sent',generation:1,sequential:false,expires_days:14,updated_at:new Date().toISOString()}],[{id:recipientId,name:'Testmottagare',email:'recipient@example.invalid',method:'email_approval',position:1,status:'pending'}]);
  let count=0;await page.route('**/envelopes/'+envelopeId+'/remind',route=>{expect(route.request().postDataJSON()).toMatchObject({organizationId:org,recipientId});count++;return route.fulfill({status:count===1?200:400,contentType:'application/json',body:JSON.stringify(count===1?{data:{queued:true,count:1}}:{error:{code:'REMINDER_COOLDOWN'}})});});
- await page.getByRole('button',{name:'Öppna Pågående avtal',exact:true}).click();await page.getByRole('button',{name:'Till mottagare'}).click();await page.getByRole('button',{name:'Skicka påminnelse'}).click();await expect(page.getByRole('status')).toContainText('utskickskön');await page.getByRole('button',{name:'Skicka påminnelse'}).click();await expect(page.getByRole('status')).toContainText('30 minuter');
+ await page.getByRole('button',{name:'Öppna Pågående avtal',exact:true}).click();await page.getByRole('button',{name:/Mottagare & metod/}).click();await page.getByRole('button',{name:'Skicka påminnelse'}).click();await expect(page.getByRole('status')).toContainText('utskickskön');await page.getByRole('button',{name:'Skicka påminnelse'}).click();await expect(page.getByRole('status')).toContainText('30 minuter');
 });
 test('workspace onboarding derives real counts, filters and exports only visible own-company agreements',async({page})=>{
  const rows=[{id:'33333333-3333-4333-8333-333333333331',organization_id:org,title:'Zebra',status:'draft',generation:1,updated_at:'2026-11-15T23:30:00Z'},{id:'33333333-3333-4333-8333-333333333332',organization_id:org,title:'Alfa',status:'completed',generation:1,updated_at:'2026-11-14T10:00:00Z'},{id:'33333333-3333-4333-8333-333333333333',organization_id:'99999999-9999-4999-8999-999999999999',title:'Hemligt',status:'draft',generation:1,updated_at:'2026-11-16T10:00:00Z'}];
@@ -1177,7 +1177,7 @@ test('a late signing price from an older generation is discarded',async({page})=
  });
  await page.route('**/rest/v1/rpc/al_capabilities',r=>r.fulfill({json:[{method:'email_approval',enabled:true}]}));
  await page.reload();
- await page.getByRole('button',{name:'Öppna Mallavtal',exact:true}).click();
+ await expect(page.getByRole("heading", { name: "Mallavtal", exact: true })).toBeVisible();
  await page.getByRole('button',{name:/Granska & skicka/}).click();
  await expect.poll(()=>calls).toBe(1);
  await page.getByText('Företagsuppgifter för Mottagaren',{exact:true}).click();
@@ -1350,7 +1350,7 @@ test("agreement timeline recovers from a read failure and refreshes after cancel
   broken = false;
   await timeline.getByRole("button", { name: "Försök igen" }).click();
   await expect(timeline.getByText("Inga händelser ännu.")).toBeVisible();
-  await page.getByRole("button", { name: /Granska.*skicka/i }).click();
+  await page.getByRole("button", { name: /Uppföljning/i }).click();
   page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button", { name: "Återkalla utskick" }).click();
   await expect(timeline.getByText("Avtal avbrutet")).toBeVisible();
@@ -1439,8 +1439,7 @@ test("delivery refresh holds its lock, updates recipients and leaves sent review
     json: [{ ...recipient, status: updated ? "signed" : "pending" }],
   }));
   await page.getByRole("button", { name: "Öppna Statusavtal" }).click();
-  await page.getByRole("button", { name: "Till mottagare" }).click();
-  await expect(page.getByRole("heading", { name: "Vem ska signera – och hur?" })).toBeFocused();
+  await page.getByRole("button", { name: /Mottagare & metod/ }).click();
   await expect(page.getByText("Väntar på svar", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Skicka påminnelse" })).toBeVisible();
   const refresh = page.getByRole("button", { name: "Uppdatera leveransstatus" });
@@ -1452,7 +1451,7 @@ test("delivery refresh holds its lock, updates recipients and leaves sent review
   await expect(page.getByRole("button", { name: "Skicka påminnelse" })).toHaveCount(0);
   await expect(refresh).toBeEnabled();
   expect(requests).toBe(1);
-  await page.getByRole("button", { name: /Granska.*skicka/i }).click();
+  await page.getByRole("button", { name: /Uppföljning/i }).click();
   await expect(page.getByText("Färdigt", { exact: true })).toBeVisible();
   await expect(page.getByText("Ditt utkast är sparat.", { exact: false })).toHaveCount(0);
 });
@@ -2254,4 +2253,209 @@ test("oversized generated PDF is rejected before creating a draft", async ({ pag
   await page.getByRole("button", { name: "Skapa avtal med ifylld PDF" }).click();
   await expect(page.getByRole("alert")).toContainText("PDF-filen får vara högst 10 MB.", { timeout: 10000 });
   expect(drafts).toBe(0);
+});
+
+test("sent and completed agreements open on follow-up while drafts open in the editor", async ({ page }) => {
+  const cases = [
+    { id: editorEnvelopeId, title: "Klart avtal", status: "completed" },
+    { id: "eeee3333-3333-4333-8333-333333333333", title: "Skickat avtal", status: "sent" },
+    { id: "ffff3333-3333-4333-8333-333333333333", title: "Öppet utkast", status: "draft" },
+  ];
+  await workspace(page, cases.map(row => ({
+    ...row, organization_id: org, generation: 1, updated_at: "2026-11-15T23:30:00Z",
+  })));
+  await page.getByRole("button", { name: "Öppna Klart avtal" }).click();
+  await expect(page.getByRole("heading", { name: "Avtalsuppföljning" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Hämta dokument och bevispaket" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Skicka för signering" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Tillbaka till översikt" }).click();
+  await page.getByRole("button", { name: "Visa alla" }).click();
+  await page.getByRole("button", { name: "Öppna Skickat avtal" }).click();
+  await expect(page.getByRole("heading", { name: "Avtalsuppföljning" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Återkalla utskick" })).toBeEnabled();
+  await page.getByRole("button", { name: "Tillbaka till avtal" }).click();
+  await page.getByRole("button", { name: "Öppna Öppet utkast" }).click();
+  await expect(page.getByRole("heading", { name: "Lägg till ditt dokument" })).toBeVisible();
+});
+
+test("agreement address survives refresh and keeps the original return view", async ({ page }) => {
+  const title = "Avtal med beständig adress";
+  await workspace(page, [{
+    id: editorEnvelopeId, title, organization_id: org, status: "draft",
+    generation: 1, updated_at: "2026-11-15T23:30:00Z",
+  }]);
+  const open = page.getByRole("button", { name: `Öppna ${title}` });
+  await open.click();
+  const link = new URL(page.url());
+  expect(link.pathname).toBe("/app");
+  expect(link.searchParams.get("avtal")).toBe(editorEnvelopeId);
+  expect(link.searchParams.get("arbetsyta")).toBe(org);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Tillbaka till översikt" }).click();
+  await expect(open).toBeFocused();
+  expect(new URL(page.url()).searchParams.get("avtal")).toBeNull();
+});
+
+test("agreement address cannot select a workspace outside the user's memberships", async ({ page }) => {
+  await workspace(page);
+  let scopedReads = 0;
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith("/al_envelopes") && url.searchParams.has("id")) scopedReads++;
+  });
+  const deniedOrg = "99999999-9999-4999-8999-999999999999";
+  await page.goto(`/app?avtal=${editorEnvelopeId}&arbetsyta=${deniedOrg}`);
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Alla avtal", exact: true })).toBeVisible();
+  expect(scopedReads).toBe(0);
+  expect(new URL(page.url()).searchParams.get("avtal")).toBeNull();
+});
+
+test("agreement follow-up shows the stored deadline and the sender's decline explanation", async ({ page }) => {
+  await workspace(page, [{
+    id: editorEnvelopeId, title: "Nekat testavtal", organization_id: org, status: "declined",
+    generation: 1, updated_at: "2026-11-15T23:30:00Z",
+  }]);
+  await page.route("**/rest/v1/rpc/al_agreement_followup", route => route.fulfill({
+    json: { expiresAt: "2026-12-03T16:00:00Z", declined: { recipientName: "Testmottagare", reason: "Fel avtalsuppgift" } },
+  }));
+  await page.getByRole("button", { name: "Öppna Nekat testavtal" }).click();
+  await expect(page.getByText("2026-12-03 17:00:00 (svensk tid)", { exact: true })).toBeVisible();
+  await expect(page.getByText("Skäl från Testmottagare")).toBeVisible();
+  await expect(page.getByText("Fel avtalsuppgift", { exact: false })).toBeVisible();
+});
+
+test("team member emails identify members when the administrator changes roles", async ({ page }) => {
+  await workspace(page);
+  const target = "77777777-7777-4777-8777-777777777777";
+  await page.route("**/rest/v1/al_memberships?**", route => route.fulfill({ json: [
+    { organization_id: org, user_id: "22222222-2222-4222-8222-222222222222", role: "owner", active: true },
+    { organization_id: org, user_id: target, role: "reader", active: true },
+  ] }));
+  await page.route("**/rest/v1/rpc/al_team_member_labels", route => route.fulfill({ json: {
+    [target]: "medlem@example.invalid",
+  } }));
+  let changed: unknown;
+  await page.route("**/rest/v1/rpc/al_set_member_role", route => {
+    changed = route.request().postDataJSON();
+    return route.fulfill({ json: {} });
+  });
+  await page.getByRole("button", { name: "Företag & team" }).click();
+  await page.getByRole("tab", { name: "Team" }).click();
+  const member = page.locator("form").filter({ hasText: "medlem@example.invalid" });
+  await member.getByLabel("Roll").selectOption("sender");
+  await member.getByRole("button", { name: "Spara roll" }).click();
+  await expect.poll(() => changed).toMatchObject({ p_user: target, p_role: "sender" });
+});
+
+test("completed signer view labels sender, deadline and expired downloads independently", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-12-03T15:59:50Z") });
+  await page.route("**/v1/signer/view", route => route.fulfill({ json: { data: {
+    title: "Färdigt mottagaravtal", senderName: "Fryst testbolag", status: "completed",
+    snapshotHash: "a".repeat(64), expiresAt: "2026-12-02T16:00:00Z", downloadUntil: "2026-12-03T16:00:00Z",
+    recipient: { id: editorRecipientId, name: "Testmottagaren", method: "email_approval", status: "signed" },
+    fields: [], documents: [], waiting: false,
+  } } }));
+  await page.goto("/s/#token=" + "a".repeat(64));
+  await expect(page.getByText("Skickat av Fryst testbolag")).toBeVisible();
+  await expect(page.getByText("Signeringsfrist", { exact: false })).toBeVisible();
+  await expect(page.getByText("Slutdokument och bevisarkiv kan hämtas till", { exact: false })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Hämta bevisarkiv" })).toBeEnabled();
+  await page.clock.fastForward(11000);
+  await expect(page.getByText("Nedladdningslänken har löpt ut.", { exact: false })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Hämta bevisarkiv" })).toHaveCount(0);
+});
+
+test("accepting an invitation selects the returned workspace after memberships are reloaded", async ({ page }) => {
+  await workspace(page);
+  const invited = "99999999-9999-4999-8999-999999999999";
+  let accepted = false;
+  await page.route("**/v1/team/accept", route => {
+    accepted = true;
+    return route.fulfill({ json: { data: { organizationId: invited, accepted: true } } });
+  });
+  await page.route("**/rest/v1/al_organizations*", route => route.fulfill({
+    json: accepted ? [{ id: org, name: "Äldre bolag" }, { id: invited, name: "Inbjudande bolag" }]
+      : [{ id: org, name: "Äldre bolag" }],
+  }));
+  await page.goto("/join/#token=" + "b".repeat(64));
+  await page.getByRole("button", { name: "Acceptera inbjudan" }).click();
+  await expect(page.locator(".sidebar .organization")).toContainText("Inbjudande bolag");
+  expect(accepted).toBe(true);
+});
+
+test("removing a document or recipient lists the fields that would be discarded", async ({ page }) => {
+  const title = "Utkast med fält";
+  await workspace(page, [{
+    id: editorEnvelopeId, title, organization_id: org, status: "draft",
+    generation: 1, updated_at: "2026-11-15T23:30:00Z",
+  }], [{
+    id: editorRecipientId, name: "Testmottagare", email: "test@example.invalid", method: "email_approval", position: 1,
+  }], [], [{ id: editorDocId, name: "Testbilaga.pdf", status: "ready", byte_size: 100 }]);
+  await page.route("**/v1/envelopes/*/prepare?**", route => route.fulfill({
+    json: { data: { envelope: { fields: [{
+      label: "Kontaktfält", page: 0, documentId: editorDocId, recipientId: editorRecipientId,
+    }] } } },
+  }));
+  let removals = 0;
+  page.on("request", r => { if (/al_remove_(recipient|document)$/.test(new URL(r.url()).pathname)) removals++; });
+  await page.getByRole("button", { name: `Öppna ${title}` }).click();
+  page.once("dialog", dialog => { expect(dialog.message()).toContain("Kontaktfält (sida 1)"); return dialog.dismiss(); });
+  await page.getByRole("button", { name: "Ta bort från utkast" }).click();
+  await expect(page.getByText("Testbilaga.pdf", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Till mottagare" }).click();
+  page.once("dialog", dialog => { expect(dialog.message()).toContain("Kontaktfält (sida 1)"); return dialog.dismiss(); });
+  await page.getByRole("button", { name: "Ta bort", exact: true }).click();
+  await expect(page.getByText("Testmottagare", { exact: true })).toBeVisible();
+  expect(removals).toBe(0);
+});
+
+test("unsaved PDF template work is protected and invalid replacement blocks saving", async ({ page }) => {
+  await workspace(page);
+  await page.getByRole("button", { name: "Mallar", exact: true }).click();
+  await page.getByRole("button", { name: "Ny PDF-mall" }).click();
+  const { PDFDocument } = await import("pdf-lib");
+  const pdf = await PDFDocument.create();
+  pdf.addPage([600, 800]);
+  const input = page.getByLabel("Mallens PDF", { exact: true });
+  await input.setInputFiles({ name: "Original.pdf", mimeType: "application/pdf", buffer: Buffer.from(await pdf.save()) });
+  await page.getByRole("button", { name: "Lägg till fält" }).click();
+  await page.getByLabel("Fältnamn").fill("Osparat fält");
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.getByRole("button", { name: "Tillbaka till mallar" }).click();
+  await expect(page.getByLabel("Fältnamn")).toHaveValue("Osparat fält");
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.getByRole("button", { name: "Avtal", exact: true }).click();
+  await expect(page.getByLabel("Fältnamn")).toHaveValue("Osparat fält");
+  await input.setInputFiles({ name: "Fel.pdf", mimeType: "application/pdf", buffer: Buffer.from("invalid pdf") });
+  await expect(page.getByText("Aktiv PDF: Original.pdf")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Spara PDF-mall" })).toBeDisabled();
+  await page.getByRole("button", { name: "Behåll nuvarande PDF efter filfel" }).click();
+  await expect(page.getByRole("button", { name: "Spara PDF-mall" })).toBeEnabled();
+});
+
+test("mobile review exposes the active step and the frozen message and document list", async ({ page }) => {
+  await editorWorkspace(page);
+  await page.route("**/rest/v1/rpc/al_capabilities", route => route.fulfill({ json: [{ method: "email_approval", enabled: true }] }));
+  await page.route("**/v1/envelopes/*/quote?**", route => route.fulfill({ json: { data: {
+    generation: 1, documentIds: [editorDocId], recipientIds: [editorRecipientId], hash: "a".repeat(64),
+    totalOre: 250, unitOre: 250, documents: 1, signers: 1,
+    review: { title: "Mallavtal", message: "Det frysta meddelandet", expiresDays: 14, sequential: false,
+      documents: [{ id: editorDocId, name: "Bilaga för granskning.pdf" }],
+      recipients: [{ id: editorRecipientId, name: "Mottagaren", email: "recipient@example.invalid", method: "email_approval" }],
+      fields: [] },
+  } } }));
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Mallavtal" })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const review = page.getByRole("button", { name: /Granska.*skicka/ });
+  await review.click();
+  await expect(review).toHaveAttribute("aria-current", "step");
+  const region = page.getByRole("region", { name: "Utskicksunderlag" });
+  await expect(region).toContainText("Det frysta meddelandet");
+  await expect(region).toContainText("Bilaga för granskning.pdf");
+  await expect(page.getByRole("button", { name: "Skicka för signering" })).toBeDisabled();
+  await page.getByLabel("Jag godkänner priset för detta utskick").check();
+  await expect(page.getByRole("button", { name: "Skicka för signering" })).toBeEnabled();
 });

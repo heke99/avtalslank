@@ -167,3 +167,15 @@ Alla 15 källposter har riktade Chromium-scenarier med simulerade svar. Ingen ny
 | 3DEC-68, 3DEC-78, 3DEC-80, 3DEC-81, 3DEC-83 | Ifyllda PDF-filer över 10 MB stoppas innan utkastet skapas. Dokumentfält kan läsas in igen. Mallfält kan flyttas till en annan sida och placeras med tangentbord. Stängd mobilmeny hoppas över vid tabbning. |
 
 Omgångens 16 källposter provas med Chromium och simulerade serversvar. Ingen ny migration. Ändringen i editorpaketet breddar en typgräns utan att ändra kommandots beteende.
+
+### Sjunde omgången
+
+| Fynd | Rättning och prov |
+| --- | --- |
+| 3DEC-03, 3DEC-04, 3DEC-79 | Osparat mallarbete skyddas vid navigering. Borttagning av dokument eller mottagare visar kopplade fält före skrivning. Ett ogiltigt filbyte spärrar sparning tills felet rättas eller bytet avbryts. |
+| 3DEC-06, 3DEC-27, UI-68, UI-87 | Avsändaren ser lagrad signeringsfrist och, vid skrivbehörighet, skälet till nekande. Mottagaren ser det frysta avsändarnamnet för nya utskick och den faktiska tidsgränsen för slutfilen. Tidigare frysta utskick backfylls inte. |
+| 3DEC-30, 3DEC-43 | Ett svar med HTTP 429 kan använda antal sekunder eller HTTP-datum för att ange nästa mejlförsök. Ett tillfälligt utskicksstopp ger HTTP 503 med samma felkod. |
+| 3DEC-32, UI-31 | Efter inbjudningsacceptans väljs den returnerade arbetsytan efter kontroll mot aktuella medlemskap. Administratören kan identifiera arbetsytans medlemmar med e-postadress. |
+| 3DEC-74, 3DEC-76, 3DEC-77, 3DEC-84 | Det frysta granskningsunderlaget har ett riktat prov. Skickade avtal öppnas i uppföljningen. Avtalsadressen överlever omladdning och återgången går till rätt lista. Det aktiva granskningssteget exponeras och rullas in på mobil. |
+
+15 källposter. Produktion kräver att migrationen för avsändaruppgifter och uppföljning tillämpas före uppdaterad webb och Edge. Chromium använder simulerade svar, och SQL-prov körs med riktiga approller i en lokal PostgreSQL-motor.

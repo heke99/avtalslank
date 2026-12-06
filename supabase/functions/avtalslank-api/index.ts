@@ -1,3 +1,4 @@
+import { apiErrorStatus } from "./error-status.ts";
 import {contactsRoute} from "./contacts.ts";
 import {securityRoute} from "./security.ts";
 import {queryRoute} from "./query.ts";
@@ -488,29 +489,6 @@ Deno.serve(async (req: Request) => {
             : e instanceof SyntaxError
               ? "INVALID_JSON"
               : "REQUEST_FAILED";
-    const status = code === "BODY_TOO_LARGE" ? 413 : [
-      "AUTH_REQUIRED",
-      "INVALID_API_KEY",
-      "INVALID_SIGNING_LINK",
-    ].includes(code)
-      ? 401
-      : ["ACCESS_DENIED", "ADMIN_REQUIRED", "SCOPE_DENIED"].includes(code)
-        ? 403
-        : [
-              "VERSION_CONFLICT",
-              "IDEMPOTENCY_CONFLICT",
-              "LINK_ALREADY_USED",
-              "ALREADY_EXISTS",
-            ].includes(code)
-          ? 409
-          : code === "ENVELOPE_NOT_FOUND"
-            ? 404
-            : code.endsWith("NOT_CONFIGURED") ||
-                code === "SIGNING_METHOD_NOT_READY"
-              ? 422
-              : code === "REQUEST_FAILED"
-                ? 500
-                : 400;
-    return response({ error: { code, requestId } }, status);
+    return response({ error: { code, requestId } }, apiErrorStatus(code));
   }
 });

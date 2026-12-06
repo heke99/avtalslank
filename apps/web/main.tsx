@@ -170,14 +170,34 @@ async function uploadAgreementPdf(
   onStored?.(registration);
   return rpc<Document>("al_register_document",registration);
 }
+function readAgreementRoute() {
+  if (location.pathname.replace(/\/$/, "") !== "/app") return null;
+  const query = new URLSearchParams(location.search);
+  const envelopeId = query.get("avtal");
+  const workspaceId = query.get("arbetsyta");
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+  if (!envelopeId || !workspaceId || !uuid.test(envelopeId) || !uuid.test(workspaceId)) return null;
+  const view = query.get("fran") === "oversikt" ? "overview" : "agreements";
+  return { envelopeId, workspaceId, view };
+}
+
+function clearAgreementRoute() {
+  const url = new URL(location.href);
+  if (!url.searchParams.has("avtal")) return;
+  for (const key of ["avtal", "arbetsyta", "fran"]) url.searchParams.delete(key);
+  history.replaceState(null, "", url);
+}
+
 function App() {
+  const linkedAgreement = useRef(readAgreementRoute());
+  const invitedWorkspace = useRef(location.pathname === "/app" ? new URLSearchParams(location.search).get("arbetsyta") : null);
   const [session, setSession] = useState<Session | null>(null),
     [loading, setLoading] = useState(true),
     [sessionError,setSessionError]=useState(false),
     [draftDirty,setDraftDirty]=useState(false),
     [orgs, setOrgs] = useState<Org[]>([]),
     [orgId, setOrgId] = useState(""),
-    [view, setView] = useState("overview"),
+    [view, setView] = useState(linkedAgreement.current?.view ?? "overview"),
     [envelopes, setEnvelopes] = useState<Envelope[]>([]),
     [templates, setTemplates] = useState<Template[]>([]),
     [capabilities, setCapabilities] = useState(defaults),
@@ -258,9 +278,22 @@ function App() {
     if(version!==orgLoadVersion.current||user!==scope.current.split(':')[0])return false;
     if (error) throw error;
     setOrgs(data ?? []);
-    setOrgId((old) =>
-      (data ?? []).some((o) => o.id === old) ? old : (data?.[0]?.id ?? ""),
-    );
+    const linked = linkedAgreement.current;
+    const linkedOrg = linked && data?.find(item => item.id === linked.workspaceId);
+    if (linked && !linkedOrg) {
+      linkedAgreement.current = null;
+      clearAgreementRoute();
+      notify(Error("ACCESS_DENIED"));
+    }
+    const preferred = !linked && data?.find(item => item.id === invitedWorkspace.current);
+    if (!linked && invitedWorkspace.current) {
+      invitedWorkspace.current = null;
+      const url = new URL(location.href);
+      url.searchParams.delete("arbetsyta");
+      history.replaceState(null, "", url);
+    }
+    setOrgId(old => linkedOrg?.id ?? (preferred || undefined)?.id ??
+      ((data ?? []).some(item => item.id === old) ? old : data?.[0]?.id ?? ""));
     return true;
   }
   useEffect(() => {
@@ -328,6 +361,26 @@ function App() {
     setEnvelopes([]);setTemplates([]);
     if (orgId) reload().catch(notify);
   }, [orgId]);
+  function openAgreement(envelope: Envelope, origin = view) {
+    if (envelope.organization_id !== orgId) return;
+    signedOpenRequest.current++;
+    const source = origin === "overview" ? "overview" : "agreements";
+    const url = new URL("/app", location.origin);
+    url.searchParams.set("avtal", envelope.id);
+    url.searchParams.set("arbetsyta", orgId);
+    if (source === "overview") url.searchParams.set("fran", "oversikt");
+    history.replaceState(null, "", url);
+    setView(source);
+    setSelected(envelope);
+  }
+
+  useEffect(() => {
+    const linked = linkedAgreement.current;
+    if (!linked || linked.workspaceId !== orgId || !session) return;
+    linkedAgreement.current = null;
+    void openSignedAgreement(linked.envelopeId, linked.view);
+  }, [orgId, session?.user.id]);
+
   async function action(fn: () => Promise<void>) {
     setBusy(true);
     setNotice("");
@@ -339,7 +392,7 @@ function App() {
       setBusy(false);
     }
   }
-  async function openSignedAgreement(id: string) {
+  async function openSignedAgreement(id: string, origin = view) {
     const request = ++signedOpenRequest.current;
     const requestedScope = scope.current;
     setNotice("");
@@ -348,7 +401,7 @@ function App() {
         .select("*").eq("organization_id", orgId).eq("id", id).single());
       if (request !== signedOpenRequest.current || scope.current !== requestedScope) return;
       if (result.error) throw result.error;
-      setSelected(result.data);
+      openAgreement(result.data, origin);
     } catch (error) {
       if (request === signedOpenRequest.current && scope.current === requestedScope) notify(error);
     }
@@ -357,6 +410,8 @@ function App() {
   function navigateWorkspace(nextView: string) {
     if (draftDirty && !confirm("Du har osparade ändringar. Vill du lämna utkastet?")) return;
     signedOpenRequest.current++;
+    linkedAgreement.current = null;
+    clearAgreementRoute();
     setDraftDirty(false);
     setView(nextView);
     setCreating(false);
@@ -409,6 +464,7 @@ function App() {
               <select aria-label="Aktivt företag" value={orgId} onChange={event => {
                 if (draftDirty && !confirm("Du har osparade ändringar. Vill du byta företag?")) return;
                 setDraftDirty(false);
+                clearAgreementRoute();
                 setOrgId(event.target.value);
                 setWorkspacePicker(false);
               }}>
@@ -538,7 +594,7 @@ function App() {
                   setEnvelopes(current => [envelope, ...current.filter(item => item.id !== envelope.id)]);
                   setView("agreements");
                   setNewAgreementTitle("");
-                  setSelected(envelope);
+                  openAgreement(envelope, "agreements");
                   setCreating(false);
                 });
               }}>
@@ -565,6 +621,7 @@ function App() {
               back={() => {
                 if(draftDirty&&!confirm('Du har osparade ändringar. Vill du lämna utkastet?'))return;
                 returnAgreement.current = selected.id;
+                clearAgreementRoute();
                 setDraftDirty(false);setSelected(null);
                 reload().catch(notify);
               }}
@@ -746,7 +803,7 @@ function App() {
                                 <td>
                                   <button
                                     className="file-title"
-                                    onClick={() => setSelected(e)}
+                                    onClick={() => openAgreement(e)}
                                   >
                                     <span className="file-icon">
                                       <FileText size={19} />
@@ -767,7 +824,7 @@ function App() {
                                     className="icon"
                                     data-return-agreement={e.id}
                                     aria-label={`Öppna ${e.title}`}
-                                    onClick={() => setSelected(e)}
+                                    onClick={() => openAgreement(e)}
                                   >
                                     <ArrowUpRight size={18} />
                                   </button>
@@ -798,6 +855,7 @@ function App() {
               </div>}
               {view === "templates" && (
                 <Templates key={orgId}
+                  onDirty={setDraftDirty}
                   templates={templates}
                   orgId={orgId}
                   reload={reload}
@@ -814,7 +872,7 @@ function App() {
                       else await uploadAgreementPdf(pdf, orgId, envelope.id, () => {}, pending => { registration = pending; });
                       if (scope.current !== requestedScope || !isActive()) return;
                       setView("agreements");
-                      setSelected(envelope);
+                      openAgreement(envelope, "agreements");
                     }
                     if (!isActive()) return;
                     onDraftCreated(finishUpload);
@@ -1298,7 +1356,7 @@ function EnvelopeDetail({
 }) {
   const [previewCache] = useState(createPdfPreviewCache);
   useEffect(() => () => previewCache.clear(), [previewCache]);
-  const [step, setStep] = useState(0),
+  const [step, setStep] = useState(e.status === "draft" ? 0 : 3),
     [documents, setDocuments] = useState<Document[]>([]),
     [recipients, setRecipients] = useState<Recipient[]>([]),
     [events, setEvents] = useState<Event[]>([]),
@@ -1306,6 +1364,16 @@ function EnvelopeDetail({
     [title, setTitle] = useState(e.title),
     [message, setMessage] = useState(e.message),
     [sequential, setSequential] = useState(e.sequential),[expiresDays,setExpiresDays]=useState(e.expires_days),[fieldsDirty,setFieldsDirty]=useState(false);
+  const steps = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const strip = steps.current;
+    const active = strip?.querySelector<HTMLElement>('[aria-current="step"]');
+    if (!strip || !active) return;
+    const stripBox = strip.getBoundingClientRect();
+    const item = active.getBoundingClientRect();
+    if (item.right > stripBox.right) strip.scrollLeft += item.right - stripBox.right;
+    if (item.left < stripBox.left) strip.scrollLeft += item.left - stripBox.left;
+  }, [step, e.status]);
   const recipientHeading = useRef<HTMLHeadingElement>(null);
   const focusRecipients = useRef(false);
   useEffect(() => {
@@ -1425,6 +1493,19 @@ function EnvelopeDetail({
     return () => {eventRequest.current++; documentRequest.current++; recipientRequest.current++;};
   }, [e.id]);
   const locked = e.status !== "draft";
+  const [followup, setFollowup] = useState<{ expiresAt?: string; declined?: { recipientName: string; reason?: string } }>();
+  const [followupError, setFollowupError] = useState("");
+  const [followupAttempt, setFollowupAttempt] = useState(0);
+  useEffect(() => {
+    if (!locked) return;
+    let active = true;
+    setFollowupError("");
+    rpc<NonNullable<typeof followup>>("al_agreement_followup", { p_org: orgId, p_envelope: e.id })
+      .then(result => { if (active) setFollowup(result); })
+      .catch(error => { if (active) setFollowupError(displayError(error)); });
+    return () => { active = false; };
+  }, [locked, orgId, e.id, e.status, followupAttempt]);
+
   const scanning=documents.some(d=>d.status==="pending_scan"||d.status==="scanning");
   useEffect(()=>{
     if (!scanning || busy || locked) return;
@@ -1461,12 +1542,13 @@ function EnvelopeDetail({
         onSaved={onSaved}
       />
       {!locked&&<p role="status">{dirty?'Osparade ändringar':'Ändringarna är sparade'}</p>}
-      <div className="steps">
-        {["Dokument", "Mottagare & metod", "Uppgifter", "Granska & skicka"].map(
+      <div className="steps" ref={steps}>
+        {["Dokument", "Mottagare & metod", "Uppgifter", locked ? "Uppföljning" : "Granska & skicka"].map(
           (s, i) => (
             <button
               key={s}
               className={step === i ? "selected" : ""}
+              aria-current={step === i ? "step" : undefined}
               onClick={() => step===1&&i>1?continueFromRecipients(i):goStep(i)}
             >
               <span>{i + 1}</span>
@@ -1792,11 +1874,11 @@ function EnvelopeDetail({
         )}
         {step === 3 && (
           <>
-            <h2>En sista kontroll.</h2>
+            <h2>{locked ? "Avtalsuppföljning" : "En sista kontroll."}</h2>
             {dirty&&<p role="alert">Spara ändringarna under Uppgifter innan du skickar avtalet.</p>}
-            <p className="muted">
-              Se över dokument, mottagare och metod innan avtalet skickas.
-            </p>
+            <p className="muted">{locked
+              ? "Här visas mottagare, leveranser och händelser för avtalet."
+              : "Se över dokument, mottagare och metod innan avtalet skickas."}</p>
             <div className="review-grid">
               <div>
                 <small>DOKUMENT</small>
@@ -1811,10 +1893,20 @@ function EnvelopeDetail({
                 <strong>{e.sequential ? "I turordning" : "Parallellt"}</strong>
               </div>
               <div>
-                <small>GILTIGHETSTID</small>
-                <strong>{e.expires_days} dagar</strong>
+                <small>{locked ? "SIGNERINGSFRIST" : "GILTIGHETSTID"}</small>
+                <strong>{locked
+                  ? followup?.expiresAt
+                    ? new Date(followup.expiresAt).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }) + " (svensk tid)"
+                    : "—"
+                  : e.expires_days + " dagar"}</strong>
               </div>
             </div>
+            {followupError && <p role="alert">Uppföljningsuppgifterna kunde inte läsas in. {followupError}{" "}
+              <button type="button" className="secondary" onClick={() => setFollowupAttempt(current => current + 1)}>Försök läsa uppföljningen igen</button>
+            </p>}
+            {e.status === "declined" && followup?.declined?.reason && <p>
+              <strong>Skäl från {followup.declined.recipientName}</strong>{" "}{followup.declined.reason}
+            </p>}
             {recipients.map((r) => (
               <div className="review-recipient" key={r.id}>
                 <span>
@@ -1865,7 +1957,7 @@ function EnvelopeDetail({
               >
                 {e.status === "draft" ? "Avbryt utkast" : "Återkalla utskick"}
               </button>
-              <button
+              {!locked && <button
                 className="primary"
                 disabled={busy || locked || dirty || !detailsLoaded || issues.length > 0 || !priceHash}
                 onClick={() =>
@@ -1881,7 +1973,7 @@ function EnvelopeDetail({
               >
                 Skicka för signering
                 <ArrowUpRight size={16} />
-              </button>
+              </button>}
             </div>
           </>
         )}
@@ -1918,12 +2010,14 @@ function EnvelopeDetail({
 }
 function Templates({
   templates,
+  onDirty,
   orgId,
   reload,
   onPdfSaved,
   createFromPdf,
 }: {
   templates: Template[];
+  onDirty: (dirty: boolean) => void;
   orgId: string;
   reload: () => Promise<void>;
   onPdfSaved: (template: PdfTemplate) => void;
@@ -1949,11 +2043,16 @@ function Templates({
       setBusy(false);
     }
   }
+  const [pdfDirty, setPdfDirty] = useState(false);
+  const handlePdfDirty = React.useCallback((dirty: boolean) => {
+    setPdfDirty(dirty);
+    onDirty(dirty);
+  }, [onDirty]);
   if(pdfEditor)return <section className="panel detail-panel">
-    <button type="button" className="back-button" onClick={()=>setPdfEditor(undefined)}>Tillbaka till mallar</button>
+    <button type="button" className="back-button" onClick={()=>{if(!pdfDirty||confirm("Vill du lämna PDF-mallen och kasta osparade ändringar?"))setPdfEditor(undefined);}}>Tillbaka till mallar</button>
     <h2>{pdfEditor.useTemplate?"Fyll i PDF-mallen":pdfEditor.template?"Redigera PDF-mall":"Ny PDF-mall"}</h2>
     <PdfTemplateEditor orgId={orgId} template={pdfEditor.template} useTemplate={pdfEditor.useTemplate}
-      onCreate={createFromPdf} onSaved={saved=>{onPdfSaved(saved);setPdfEditor(undefined);}}/>
+      onDirty={handlePdfDirty} onCreate={createFromPdf} onSaved={saved=>{onPdfSaved(saved);setPdfEditor(undefined);}}/>
   </section>;
   const shown=templateList(templates,query,sort);
   const templateDirty=name!==(editing?.name??"")||JSON.stringify(fields)!==JSON.stringify(editing?.fields??[]);

@@ -10,12 +10,13 @@ export type PdfTemplate = { id: string; version: number; name: string; fields: T
 
 export type CreatePdfDraft = (name: string, pdf: File, onDraftCreated: (retry: () => Promise<void>) => void, isActive: () => boolean) => Promise<void>;
 
-export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCreate}: {
+export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCreate, onDirty}: {
   orgId: string;
   template?: PdfTemplate;
   useTemplate: boolean;
   onSaved: (template: PdfTemplate) => void;
   onCreate: CreatePdfDraft;
+  onDirty: (dirty: boolean) => void;
 }) {
   const active = useRef(true);
   useEffect(() => {
@@ -38,6 +39,7 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
   const [fieldError, setFieldError] = useState<{ id: string; message: string }>();
   const [downloadAttempt, setDownloadAttempt] = useState(0);
   const [downloadFailed, setDownloadFailed] = useState(false);
+  const [replacementFailed, setReplacementFailed] = useState(false);
   const [replacement, setReplacement] = useState<{ file: File; pageCount: number }>();
   useEffect(() => {
     if (busy || !fieldError) return;
@@ -45,6 +47,22 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
     document.getElementById(`pdf-template-value-${index}`)?.focus();
   }, [busy, fieldError, fields]);
   const activeField=fields.find(field=>field.id===selected&&field.page===page);
+
+  const dirty = name !== (template?.name ?? "") || JSON.stringify(fields) !== JSON.stringify(template?.fields ?? []) ||
+    (!template && !!source) || Object.values(values).some(Boolean);
+  useEffect(() => {
+    onDirty(dirty);
+    function warnBeforeUnload(event: BeforeUnloadEvent) {
+      if (!dirty) return;
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => {
+      onDirty(false);
+      window.removeEventListener("beforeunload", warnBeforeUnload);
+    };
+  }, [dirty, onDirty]);
 
   async function validatePdf(pdf: Blob) {
     if(pdf.size>10485760)throw Error("DOCUMENT_TOO_LARGE");
@@ -136,7 +154,7 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
 
   return <form className="pdf-template-form" onSubmit={async event=>{
     event.preventDefault();
-    if(!source||busy||replacement)return;
+    if(!source||busy||replacement||replacementFailed)return;
     setBusy(true);setError("");setFieldError(undefined);
     try{
       if (retryUpload) { await retryUpload(); return; }
@@ -152,17 +170,22 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
       const file=event.target.files?.[0];
       event.target.value = "";
       if(!file)return;
-      setError("");setReplacement(undefined);setLoading(true);
+      setError("");setReplacement(undefined);setReplacementFailed(false);setLoading(true);
       try{
         const count=await validatePdf(file);
         if (fields.length) setReplacement({ file, pageCount: count });
         else useReplacement(file, count);
-      }catch(e){setError(displayError(e));}finally{setLoading(false);}
+      }catch(e){setError(displayError(e));setReplacementFailed(!!source);}finally{setLoading(false);}
     }}/></label>}
+    {!template && source instanceof File && <p>Aktiv PDF: {source.name}</p>}
     {loading&&<p role="status">Öppnar mallens PDF…</p>}
     {error&&<p className="alert" role="alert">{error}</p>}
     {retryUpload && <p role="status">Utkastet är skapat. Försök igen för att slutföra uppladdningen till samma avtal.</p>}
     {downloadFailed && <button type="button" className="secondary" onClick={() => setDownloadAttempt(current => current + 1)}>Försök hämta PDF igen</button>}
+    {replacementFailed && <button type="button" className="secondary" onClick={() => {
+      setReplacementFailed(false);
+      setError("");
+    }}>Behåll nuvarande PDF efter filfel</button>}
     {replacement && <div role="status">
       <p>Byte till {replacement.file.name} tar bort {fields.length} placerade fält.</p>
       <PdfFieldPage source={replacement.file} page={0} onRendered={() => {}} />
@@ -241,6 +264,6 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
         {fieldError?.id === field.id && <small id={`pdf-template-error-${index}`} role="alert">{fieldError.message}</small>}
       </div>)}
     </>}
-    <button className="primary" type="submit" disabled={busy||loading||!!replacement||!source||!fields.length}>{busy?(useTemplate?"Skapar avtal…":"Sparar…"):retryUpload?"Försök ladda upp igen":useTemplate?"Skapa avtal med ifylld PDF":"Spara PDF-mall"}</button>
+    <button className="primary" type="submit" disabled={busy||loading||!!replacement||replacementFailed||!source||!fields.length}>{busy?(useTemplate?"Skapar avtal…":"Sparar…"):retryUpload?"Försök ladda upp igen":useTemplate?"Skapa avtal med ifylld PDF":"Spara PDF-mall"}</button>
   </form>;
 }
