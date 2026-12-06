@@ -19,7 +19,9 @@ begin
   original := pg_get_functiondef('public.al_signer_command(text,text,jsonb)'::regprocedure);
   revised := replace(original,
     $old$view:=jsonb_build_object('title',$old$,
-    $new$view:=jsonb_build_object('senderName',c.sender_name,'title',$new$);
+    $new$view:=jsonb_build_object('senderName',c.sender_name,
+      'downloadUntil',case when e.status='completed' and r.status='signed'
+        then greatest(l.expires_at,c.finalized_at+interval '14 days') end,'title',$new$);
   if revised = original then raise exception 'SIGNER_SENDER_PROJECTION_PATCH_FAILED'; end if;
   execute revised;
 end
