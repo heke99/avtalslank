@@ -1155,7 +1155,7 @@ test('price offer from the previous workspace disappears while the new offer loa
 
 test('unanswered draft mutation releases the form without automatically resubmitting',async({page})=>{
  await workspace(page);await page.clock.install();let submissions=0;
- await page.route('**/rest/v1/rpc/al_save_draft',r=>{submissions++;return new Promise<void>(()=>{});});
+ await page.route('**/rest/v1/rpc/al_create_draft_once',r=>{submissions++;return new Promise<void>(()=>{});});
  await page.getByRole('button',{name:'Nytt avtal',exact:true}).click();await page.getByLabel('Avtalets namn').fill('Obesvarat utkast');await page.getByRole('button',{name:'Skapa avtal',exact:true}).click();await expect.poll(()=>submissions).toBe(1);await page.clock.fastForward(13000);await expect(page.getByRole('alert')).toContainText('Kontrollera resultatet innan du försöker igen');await expect(page.getByRole('button',{name:'Skapa avtal',exact:true})).toBeEnabled();await page.clock.fastForward(30000);expect(submissions).toBe(1);await expect(page.getByLabel('Avtalets namn')).toHaveValue('Obesvarat utkast');
 });
 
@@ -1844,7 +1844,12 @@ test("PDF draft retry reuses one draft and does not upload the file again after 
     } });
   });
   await page.route("**/storage/v1/object/al-documents/**", route => {
-    if (route.request().method() === "GET") return route.fulfill({ body: bytes, contentType: "application/pdf" });
+    if (route.request().method() === "GET") {
+      const path = new URL(route.request().url()).pathname;
+      return path.endsWith(template.pdf_path)
+        ? route.fulfill({ body: bytes, contentType: "application/pdf" })
+        : route.fulfill({ status: 404, json: { message: "Object not found" } });
+    }
     uploads++;
     return uploads === 1 ? route.fulfill({ status: 400, json: { message: "UPLOAD_FAILED" } })
       : route.fulfill({ json: { Key: "stored" } });
