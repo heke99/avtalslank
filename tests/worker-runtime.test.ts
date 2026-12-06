@@ -9,3 +9,19 @@ test('dependency probes isolate independent failures and require explicit positi
 test('backoff is bounded, resets after success and shutdown refuses overlapping work', () => { const state = new RuntimeState(runtimeConfig(env), 0); assert.equal(state.delay(0), 2500); state.finish(false, 1); assert.equal(state.delay(0), 4000); state.failures = 100; assert.equal(state.delay(1), 60000); state.finish(true, 2); assert.equal(state.delay(), 2500); state.stopping = true; assert.equal(state.begin(), false); assert.equal(state.ready(3), false); });
 test('scanner readiness rejects unknown, stale and future-dated signature databases', () => { const now = Date.parse('2026-11-16T12:00:00Z'); assert.equal(scannerHealthReady({ healthy: true, version: 'ClamAV 1.5.4/28000/Mon Nov 16 10:00:00 2026' }, now), true); assert.equal(scannerHealthReady({ healthy: true, version: 'unknown' }, now), false); assert.equal(scannerHealthReady({ healthy: true, version: 'ClamAV 1.5.4/28000/Mon Nov 09 10:00:00 2026' }, now), false); assert.equal(scannerHealthReady({ healthy: true, version: 'ClamAV 1.5.4/28000/Mon Nov 23 10:00:00 2026' }, now), false); });
 test('scanner probe requires clean and positive EICAR detection and rechecks on database version changes', async () => { const { ScannerProbe } = await import('../apps/worker/probes.ts'); let calls = 0; const now = Date.parse('2026-11-16T12:00:00Z'); const probe = new ScannerProbe({ health: async () => ({ healthy: true, version: 'ClamAV 1.5.4/28000/Mon Nov 16 10:00:00 2026' }), scan: async (bytes) => { calls++; return { engine: 'ClamAV', engineVersion: '1.5.4', signatureVersion: '28000', result: new TextDecoder().decode(bytes).includes('EICAR') ? 'INFECTED' : 'CLEAN', scannedAt: new Date(now).toISOString() }; } }); assert.equal(await probe.check(now), true); assert.equal(await probe.check(now + 1000), true); assert.equal(calls, 2); const broken = new ScannerProbe({ health: async () => ({ healthy: true, version: 'ClamAV 1.5.4/28000/Mon Nov 16 10:00:00 2026' }), scan: async () => ({ engine: 'ClamAV', engineVersion: '1.5.4', signatureVersion: '28000', result: 'CLEAN', scannedAt: new Date(now).toISOString() }) }); assert.equal(await broken.check(now), false); });
+
+test('scanner outage blocks document claims while existing signing jobs can continue', () => {
+    const state = new RuntimeState(runtimeConfig(env), 0);
+    state.dependencies = { database: true, scanner: false, pdf: true };
+    state.lastCheck = 1000;
+    state.finish(true, 1000);
+    assert.equal(state.signingJobsReady, true);
+    assert.equal(state.scanJobsReady, false);
+    assert.equal(state.summary(true, 1001).signingConfigured, true);
+    assert.equal(healthRoute('GET', '/ready', state, true, 1001).status, 503);
+    state.dependencies.scanner = true;
+    assert.equal(state.scanJobsReady, true);
+    state.dependencies.database = false;
+    assert.equal(state.signingJobsReady, false);
+    assert.equal(state.scanJobsReady, false);
+});
