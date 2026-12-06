@@ -78,6 +78,7 @@ export const friendlyError = (message: string) =>
     ADMIN_REQUIRED: "Endast ägare och administratör får göra detta.",
     VERSION_CONFLICT: "Uppgifterna har ändrats. Hämta den senaste versionen innan du sparar.",
     DOCUMENT_SCAN_NOT_RETRYABLE: "Det går inte att starta om den här dokumentkontrollen.",
+    SIGNED_PDF_UNSUPPORTED: "Dokumentet innehåller en befintlig PDF-signatur. Ladda upp en osignerad kopia.",
     DOCUMENT_SCAN_REQUIRED: "Dokumentkontrollen är inte klar ännu.",
     SIGNING_METHOD_NOT_READY:
       "Metoden är inte tillgänglig för ditt företag. Välj en annan metod eller kontakta support.",
