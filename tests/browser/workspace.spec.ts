@@ -3081,3 +3081,106 @@ test("visible support status closes when its grant expires",async({page})=>{
   await expect(page.getByText("Avtal i supportärendet",{exact:true})).toHaveCount(0);
   await expect(page.getByText("Supportåtkomsten har gått ut.",{exact:true})).toBeVisible();
 });
+
+test("signer keeps the same decline after an ambiguous rate limit and malformed response",async({page})=>{
+  const decisions:unknown[]=[];
+  await page.route("**/v1/signer/view",route=>route.fulfill({json:{data:{
+    title:"Avtal för omförsök",status:"sent",snapshotHash:"a".repeat(64),expiresAt:"2099-01-01",
+    recipient:{id:editorRecipientId,name:"Anna",status:"pending"},fields:[],documents:[],
+  }}}));
+  await page.route("**/v1/signer/decide",route=>{
+    decisions.push(route.request().postDataJSON().decision);
+    if(decisions.length===1)return route.fulfill({status:429,json:{error:{code:"RATE_LIMITED"}}});
+    if(decisions.length===2)return route.fulfill({status:200,body:"not JSON"});
+    return route.fulfill({json:{data:{status:"declined",envelopeStatus:"declined"}}});
+  });
+  await page.goto("/s/#token="+"a".repeat(64));
+  await page.getByRole("button",{name:"Neka avtalet",exact:true}).click();
+  await page.getByLabel("Orsak (valfritt)").fill("Det svar som ska bevaras");
+  await page.getByRole("button",{name:"Bekräfta att jag nekar avtalet"}).click();
+  const retry=page.getByRole("button",{name:"Försök registrera nekandet igen"});
+  await expect(page.getByLabel("Orsak (valfritt)")).toBeDisabled();
+  await retry.click();
+  await expect(page.getByText("Tjänsten gav ett oväntat svar.",{exact:false})).toBeVisible();
+  await retry.click();
+  await expect(page.getByRole("heading",{name:"Du har nekat avtalet."})).toBeVisible();
+  expect(decisions).toEqual([decisions[0],decisions[0],decisions[0]]);
+});
+
+test("signing form cannot submit before all documents are reviewed and closes at the deadline",async({page})=>{
+  await page.clock.install({time:new Date("2026-12-06T15:00:00Z")});
+  let requests=0;
+  await page.route("**/v1/signer/view",route=>route.fulfill({json:{data:{
+    title:"Avtal med tidsfrist",status:"sent",snapshotHash:"a".repeat(64),expiresAt:"2026-12-06T15:01:00Z",
+    recipient:{id:editorRecipientId,name:"Anna Andersson",status:"pending"},fields:[],
+    documents:[{id:editorDocId,name:"Oläsad bilaga.pdf",sha256:"b".repeat(64)}],
+  }}}));
+  await page.route("**/v1/signer/decide",route=>{requests++;return route.fulfill({status:500,json:{error:{code:"UNEXPECTED"}}});});
+  await page.goto("/s/#token="+"a".repeat(64));
+  await page.getByLabel("Personnummer",{exact:false}).fill("199001010017");
+  await page.getByRole("checkbox").check();
+  await page.locator("form").evaluate(form=>(form as HTMLFormElement).requestSubmit());
+  expect(requests).toBe(0);
+  await expect(page.getByRole("button",{name:"Godkänn avtal"})).toBeDisabled();
+  await page.clock.fastForward(61000);
+  await expect(page.getByText("Signeringsfristen har gått ut eller signeringen är avslutad.")).toBeVisible();
+  await expect(page.getByRole("button",{name:"Neka avtalet",exact:true})).toHaveCount(0);
+  expect(requests).toBe(0);
+});
+
+test("signing link can recover a failed initial view inside the same page",async({page})=>{
+  let requests=0;
+  let navigations=0;
+  page.on("framenavigated", frame=>{if(frame===page.mainFrame())navigations++;});
+  await page.route("**/v1/signer/view",route=>{
+    if(++requests===1)return route.abort("failed");
+    return route.fulfill({json:{data:{
+      title:"Öppnat efter omförsök",status:"sent",snapshotHash:"a".repeat(64),expiresAt:"2099-01-01",
+      recipient:{id:editorRecipientId,name:"Anna",status:"pending"},fields:[],documents:[],
+    }}});
+  });
+  await page.goto("/s/#token="+"a".repeat(64));
+  await expect(page.getByText("Anslutningen avbröts.",{exact:false})).toBeVisible();
+  const previous=navigations;
+  await page.getByRole("button",{name:"Öppna länken igen"}).click();
+  await expect(page.getByRole("heading",{name:"Öppnat efter omförsök"})).toBeVisible();
+  expect(navigations).toBe(previous);
+});
+
+test("a revoked signing link removes the waiting agreement from view",async({page})=>{
+  let revoked=false;
+  await page.route("**/v1/signer/view",route=>revoked
+    ?route.fulfill({status:401,json:{error:{code:"INVALID_SIGNING_LINK"}}})
+    :route.fulfill({json:{data:{
+      title:"Avtal med återkallad länk",status:"sent",snapshotHash:"a".repeat(64),expiresAt:"2099-01-01",waiting:true,
+      recipient:{id:editorRecipientId,name:"Anna",status:"pending"},fields:[],documents:[],
+    }}}));
+  await page.goto("/s/#token="+"a".repeat(64));
+  await expect(page.getByRole("heading",{name:"Avtal med återkallad länk"})).toBeVisible();
+  revoked=true;
+  await page.getByRole("button",{name:"Kontrollera status igen"}).click();
+  await expect(page.getByRole("heading",{name:"Signeringslänken kan inte öppnas"})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Avtal med återkallad länk"})).toHaveCount(0);
+});
+
+test("opening another signing token in the same tab replaces the previous agreement",async({page})=>{
+  const tokens:string[]=[];
+  await page.route("**/v1/signer/view",route=>{
+    const token=route.request().postDataJSON().token;
+    tokens.push(token);
+    const first=token.startsWith("a");
+    return route.fulfill({json:{data:{
+      title:first?"Första privata avtalet":"Andra privata avtalet",status:"sent",snapshotHash:(first?"a":"b").repeat(64),
+      expiresAt:"2099-01-01",recipient:{id:editorRecipientId,name:first?"Första personen":"Andra personen",status:"pending"},
+      fields:[],documents:[],
+    }}});
+  });
+  await page.goto("/s/#token="+"a".repeat(64));
+  await expect(page.getByRole("heading",{name:"Första privata avtalet"})).toBeVisible();
+  await page.getByLabel("Fullständigt namn",{exact:false}).fill("Osparad inmatning");
+  await page.evaluate(()=>{location.hash="token="+"b".repeat(64);});
+  await expect(page.getByRole("heading",{name:"Andra privata avtalet"})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Första privata avtalet"})).toHaveCount(0);
+  await expect(page.getByLabel("Fullständigt namn",{exact:false})).toHaveValue("Andra personen");
+  expect(tokens).toEqual(["a".repeat(64),"b".repeat(64)]);
+});

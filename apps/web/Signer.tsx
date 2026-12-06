@@ -27,12 +27,26 @@ type SignerData = {
   fields: Field[];
   documents: Array<{ id: string; name: string; sha256: string; page_count?: number }>;
 };
+function signingToken() {
+  return new URLSearchParams(location.hash.slice(1)).get("token") ??
+    location.pathname.split("/s/")[1]?.split("/")[0] ?? "";
+}
+
 export default function Signer() {
-  const token = useRef(
-    new URLSearchParams(location.hash.slice(1)).get("token") ??
-      location.pathname.split("/s/")[1]?.split("/")[0] ??
-      "",
-  ).current;
+  const [token, setToken] = useState(signingToken);
+  useEffect(() => {
+    const update = () => setToken(signingToken());
+    window.addEventListener("hashchange", update);
+    window.addEventListener("popstate", update);
+    return () => {
+      window.removeEventListener("hashchange", update);
+      window.removeEventListener("popstate", update);
+    };
+  }, []);
+  return <SignerSession key={token} token={token} />;
+}
+
+function SignerSession({ token }: { token: string }) {
   const [data, setData] = useState<SignerData | null>(null),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true),
@@ -47,7 +61,9 @@ export default function Signer() {
     [documentError, setDocumentError] = useState<{ id: string; message: string } | null>(null),
     [reviewed, setReviewed] = useState<Record<string, "rendered" | "downloaded">>({}),
     [previewPage, setPreviewPage] = useState(0);
-  const seen = Object.keys(reviewed);
+  const remaining = data?.documents.filter(doc => !Object.hasOwn(reviewed, doc.id)) ?? [];
+  const allReviewed = remaining.length === 0;
+  const seenCount = (data?.documents.length ?? 0) - remaining.length;
   const previewId = preview?.id;
   const onPreviewRendered = useCallback((geometry: PageGeometry | undefined) => {
     if (!geometry || !previewId) return;
@@ -58,28 +74,53 @@ export default function Signer() {
   const nameInput = useRef<HTMLInputElement>(null);
   const numberInput = useRef<HTMLInputElement>(null);
   const decision = useRef<{ intent: "approve" | "decline" } & Record<string, unknown> | null>(null);
-  async function request(action: string, body: Record<string, unknown> = {}) {
-    const controller=new AbortController();
-    const timer=setTimeout(()=>controller.abort(),20000);
+  const requests = useRef(new Set<AbortController>());
+  useEffect(() => () => {
+    for (const controller of requests.current) controller.abort();
+  }, []);
+  const request = useCallback(async (action: string, body: Record<string, unknown> = {}) => {
+    const controller = new AbortController();
+    requests.current.add(controller);
+    const timer = setTimeout(() => controller.abort(), 20000);
     try {
-    const incoming = await fetch(apiUrl + "/v1/signer/" + action, {
-      method: "POST",
-      signal: controller.signal,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ token, ...body }),
-    });
-    // Keep the deadline active through the response body, including PDF downloads.
-    const response=new Response(await incoming.arrayBuffer(),{status:incoming.status,statusText:incoming.statusText,headers:incoming.headers});
-    if (!response.ok) {
-      const e = await response.json();
-      throw Object.assign(Error(e.error?.code ?? "REQUEST_FAILED"), {
-        httpStatus: response.status,
-      });
+      let incoming: Response;
+      try {
+        incoming = await fetch(apiUrl + "/v1/signer/" + action, {
+          method: "POST",
+          signal: controller.signal,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token, ...body }),
+        });
+      } catch {
+        throw Error("NETWORK_ERROR");
+      }
+      if (!incoming.ok) {
+        const payload = await incoming.json().catch(() => null);
+        const code = payload?.error?.code;
+        throw Object.assign(Error(typeof code === "string" ? code : "REQUEST_FAILED"), {
+          httpStatus: incoming.status,
+          confirmedRejection: typeof code === "string" && incoming.status >= 400 && incoming.status < 500
+            && ![408, 425, 429].includes(incoming.status) && code !== "LINK_ALREADY_USED",
+        });
+      }
+      const bytes = await incoming.blob();
+      return {
+        json: async () => {
+          try { return JSON.parse(await bytes.text()); }
+          catch { throw Error("INVALID_RESPONSE"); }
+        },
+        blob: async () => bytes,
+        arrayBuffer: () => bytes.arrayBuffer(),
+      };
+    } catch (reason) {
+      if (controller.signal.aborted) throw Error("REQUEST_TIMEOUT");
+      throw reason;
+    } finally {
+      clearTimeout(timer);
+      requests.current.delete(controller);
     }
-    return response;
-    }catch(e){if(controller.signal.aborted)throw Error("REQUEST_TIMEOUT");throw e;}finally{clearTimeout(timer);}
-  }
-  const showError = (e: unknown) => {
+  }, [token]);
+  const showError = useCallback((e: unknown) => {
     const code = (e as Error).message;
     setError(
       (
@@ -95,7 +136,71 @@ export default function Signer() {
         } as Record<string, string>
       )[code] ?? friendlyError(code),
     );
-  };
+  }, []);
+  const [viewAttempt,setViewAttempt] = useState(0);
+  const [refreshing,setRefreshing] = useState(false);
+  const pendingView = useRef(false);
+  const latestView = useRef<SignerData | null>(null);
+  const previewClose = useRef<HTMLButtonElement>(null);
+  const previewOpener = useRef<HTMLButtonElement | null>(null);
+  const verifiedDocuments = useRef(new Map<string, Blob>());
+  const pendingAction = useRef(false);
+  const pendingDocument = useRef(false);
+  const activeDocument = useRef(0);
+
+  const invalidateDocuments = useCallback(() => {
+    activeDocument.current++;
+    pendingDocument.current = false;
+    verifiedDocuments.current.clear();
+    setReviewed({});
+    setOpeningDocument(null);
+    setDocumentError(null);
+    setPreview(null);
+  }, []);
+
+  const displayView = useCallback((next: SignerData) => {
+    if (!next?.recipient || !Array.isArray(next.documents) || !Array.isArray(next.fields)
+      || typeof next.snapshotHash !== "string") throw Error("INVALID_RESPONSE");
+    const previous = latestView.current;
+    const replaced = previous && (previous.snapshotHash !== next.snapshotHash || previous.recipient.id !== next.recipient.id);
+    if (!previous || replaced) setSignedName(next.recipient.name ?? "");
+    if (replaced || next.recipient.status !== "pending") {
+      decision.current = null;
+      invalidateDocuments();
+      setValues({});
+      setConsent(false);
+      setReason("");
+      setDeclining(false);
+      setPersonalNumber("");
+      setIdentityError(null);
+    }
+    latestView.current = next;
+    setData(next);
+  }, [invalidateDocuments]);
+
+  const refreshView = useCallback(async (isActive: () => boolean = () => true) => {
+    if (pendingView.current || pendingAction.current) return;
+    pendingView.current = true;
+    setRefreshing(true);
+    try {
+      const response = await request("view");
+      const next = (await response.json()).data as SignerData;
+      if (isActive()) { displayView(next); setError(""); }
+    } catch (reason) {
+      if (isActive()) {
+        if ((reason as Error).message === "INVALID_SIGNING_LINK") {
+          invalidateDocuments();
+          latestView.current = null;
+          decision.current = null;
+          setData(null);
+        }
+        showError(reason);
+      }
+    } finally {
+      pendingView.current = false;
+      if (isActive()) setRefreshing(false);
+    }
+  }, [request, displayView, invalidateDocuments, showError]);
   useEffect(() => {
     let active = true;
     if (!/^[a-f0-9]{64}$/.test(token)) {
@@ -103,40 +208,36 @@ export default function Signer() {
       setLoading(false);
       return;
     }
-    request("view")
-      .then((r) => r.json())
-      .then((r) => {
-        if (active) {setData(r.data);setSignedName(r.data.recipient.name??"");}
-      })
-      .catch((e) => {
-        if (active) showError(e);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [token]);
-  useEffect(
-    () => () => {
-      if (preview) URL.revokeObjectURL(preview.url);
-    },
-    [preview],
-  );
-  useEffect(()=>{
+    setError("");
+    setLoading(true);
+    void request("view").then(response => response.json()).then(result => {
+      if (active) displayView(result.data);
+    }).catch(reason => {
+      if (active) showError(reason);
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [token, viewAttempt, request, displayView, showError]);
+  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview.url); }, [preview]);
+  useEffect(() => {
     const awaitingTurn = data?.recipient.status === "pending" && data.waiting;
     const awaitingCompletion = data?.recipient.status === "signed" && ["sent", "in_progress", "finalizing"].includes(data.status);
     if (!awaitingTurn && !awaitingCompletion) return;
-    let active=true,inFlight=false;const timer=setInterval(()=>{if(inFlight)return;inFlight=true;request("view").then(r=>r.json()).then(r=>{if(active){setData(r.data);setError('');}}).catch(e=>{if(active)showError(e);}).finally(()=>{inFlight=false;});},5000);
-    return ()=>{active=false;clearInterval(timer);};
-  },[data?.status,data?.recipient.status,data?.waiting]);
-  const previewClose = useRef<HTMLButtonElement>(null);
-  const previewOpener = useRef<HTMLButtonElement | null>(null);
-  const verifiedDocuments = useRef(new Map<string, Blob>());
+    let active = true;
+    const timer = setInterval(() => {
+      if (awaitingTurn && Date.now() >= Date.parse(data?.expiresAt ?? "")) return;
+      if (document.visibilityState !== "hidden") void refreshView(() => active);
+    }, 5000);
+    return () => { active = false; clearInterval(timer); };
+  }, [data?.status, data?.recipient.status, data?.waiting, data?.expiresAt, refreshView]);
+  const closePreview = () => { setPreview(null); previewOpener.current?.focus(); };
   useEffect(() => { previewClose.current?.focus(); }, [preview]);
 
   async function openDocument(doc: SignerData["documents"][number], opener: HTMLButtonElement) {
+    if (pendingDocument.current || pendingAction.current) return;
+    pendingDocument.current = true;
+    const version = ++activeDocument.current;
     setOpeningDocument(doc.id);
     setDocumentError(null);
     const key = JSON.stringify([data?.snapshotHash, doc.id, doc.sha256]);
@@ -147,6 +248,7 @@ export default function Signer() {
         const bytes = new Uint8Array(await response.arrayBuffer());
         if ((await sha256Hex(bytes)) !== doc.sha256) throw Error("ORIGINAL_CHANGED");
         blob = new Blob([bytes], { type: "application/pdf" });
+        if (version !== activeDocument.current) return;
         if (blob.size <= 10 * 1024 * 1024) {
           const cache = verifiedDocuments.current;
           if (cache.size >= 2) {
@@ -156,17 +258,24 @@ export default function Signer() {
           cache.set(key, blob);
         }
       }
+      if (version !== activeDocument.current) return;
       previewOpener.current = opener;
       setPreviewPage(0);
       setPreview({ id: doc.id, url: URL.createObjectURL(blob), name: doc.name, blob });
     } catch (e) {
-      setDocumentError({ id: doc.id, message: friendlyError((e as Error).message) });
+      if (version === activeDocument.current) setDocumentError({ id: doc.id, message: friendlyError((e as Error).message) });
     } finally {
-      setOpeningDocument(null);
+      if (version === activeDocument.current) {
+        pendingDocument.current = false;
+        setOpeningDocument(null);
+      }
     }
   }
   async function decide(intent: "approve" | "decline") {
-    if (!data || (decision.current && decision.current.intent !== intent)) return;
+    if (!data || pendingAction.current || pendingView.current || pendingDocument.current || data.recipient.status !== "pending"
+      || (decision.current && decision.current.intent !== intent)) return;
+    if (!decision.current && (data.waiting || !["sent","in_progress"].includes(data.status)
+      || !(Date.now() < Date.parse(data.expiresAt)) || (intent === "approve" && (!consent || !allReviewed)))) return;
     setError("");
     setIdentityError(null);
     let normalizedNumber = "";
@@ -185,6 +294,7 @@ export default function Signer() {
         return;
       }
     }
+    pendingAction.current = true;
     setBusy(true);
     if (!decision.current)
       decision.current = {
@@ -197,38 +307,43 @@ export default function Signer() {
         ...(intent === "decline" ? { reason } : {}),
       };
     if(!signingDecisionFits(decision.current)){
-      decision.current=null;setBusy(false);
+      decision.current=null;pendingAction.current=false;setBusy(false);
       setError(friendlyError("DECISION_TOO_LARGE"));return;
     }
     try {
       const response = await request("decide", { decision: decision.current });
       const r = await response.json();
-      setData({...data,recipient:{...data.recipient,status:r.data.status},status:r.data.envelopeStatus??data.status});
+      if (!["signed","declined"].includes(r.data?.status)) throw Error("INVALID_RESPONSE");
+      displayView({...data,recipient:{...data.recipient,status:r.data.status},status:r.data.envelopeStatus??data.status});
     } catch (e) {
       if (e instanceof Error && e.message === "LINK_ALREADY_USED") {
         try {
           const response = await request("view");
           const latest = (await response.json()).data as SignerData;
           if (latest.recipient.status !== "pending") {
-            decision.current = null;
-            setData(latest);
+            displayView(latest);
             return;
           }
         } catch {
           // Keep the original error if the refreshed status is unavailable.
         }
       }
-      if (
-        (e as { httpStatus?: number }).httpStatus &&
-        (e as { httpStatus: number }).httpStatus < 500
-      )
+      if ((e as { confirmedRejection?: boolean }).confirmedRejection) decision.current = null;
+      if ((e as Error).message === "INVALID_SIGNING_LINK") {
+        invalidateDocuments();
+        latestView.current = null;
         decision.current = null;
+        setData(null);
+      }
       showError(e);
     } finally {
+      pendingAction.current = false;
       setBusy(false);
     }
   }
   async function downloadFinal(documentId: string) {
+    if (pendingAction.current || !(Date.now() < finalDeadline)) return;
+    pendingAction.current = true;
     setBusy(true);
     setDownloadError(null);
     try {
@@ -247,21 +362,24 @@ export default function Signer() {
     } catch (e) {
       setDownloadError({ id: documentId, message: friendlyError((e as Error).message) });
     } finally {
+      pendingAction.current = false;
       setBusy(false);
     }
   }
   const downloadUntil = data?.downloadUntil ?? data?.expiresAt;
   const finalDeadline = data?.status === "completed" && data.recipient.status === "signed"
     ? Date.parse(downloadUntil ?? "") : NaN;
+  const signingDeadline = data?.recipient.status === "pending" ? Date.parse(data.expiresAt) : NaN;
+  const deadline = Number.isFinite(finalDeadline) ? finalDeadline : signingDeadline;
   const [clock, setClock] = useState(Date.now);
   useEffect(() => {
-    if (!Number.isFinite(finalDeadline)) return;
+    if (!Number.isFinite(deadline)) return;
     let timer: ReturnType<typeof setTimeout>;
     function checkDeadline() {
       clearTimeout(timer);
       const now = Date.now();
       setClock(now);
-      if (now < finalDeadline) timer = setTimeout(checkDeadline, Math.min(finalDeadline - now, 2_147_483_647));
+      if (now < deadline) timer = setTimeout(checkDeadline, Math.min(deadline - now, 2_147_483_647));
     }
     checkDeadline();
     document.addEventListener("visibilitychange", checkDeadline);
@@ -269,8 +387,9 @@ export default function Signer() {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", checkDeadline);
     };
-  }, [finalDeadline]);
+  }, [deadline]);
   const finalAvailable = Number.isFinite(finalDeadline) && clock < finalDeadline;
+  const signingClosed = Boolean(data && (!(clock < signingDeadline) || !["sent", "in_progress"].includes(data.status)));
   const formatDeadline = (value: string) => new Date(value).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" });
 
   const fieldsByDocument = new Map<string, Field[]>();
@@ -302,7 +421,7 @@ export default function Signer() {
               <p>
                 Försök öppna sidan igen. Kontakta avsändaren om länken fortfarande inte fungerar.
               </p>
-              <button className="secondary" onClick={()=>location.reload()}>Öppna länken igen</button>
+              <button className="secondary" onClick={()=>setViewAttempt(value => value + 1)}>Öppna länken igen</button>
             </section>
           ) : (
             <section className="panel signer-panel">
@@ -336,13 +455,16 @@ export default function Signer() {
                     </>}
                   </div>
                 )}
+              {(data.waiting || data.recipient.status === "signed" && ["sent","in_progress","finalizing"].includes(data.status)
+                || Boolean(decision.current)) && <button className="secondary" type="button" disabled={busy || refreshing}
+                  onClick={() => void refreshView()}>{refreshing ? "Hämtar status…" : "Kontrollera status igen"}</button>}
               {data.message && (
                 <p style={{ whiteSpace: "pre-wrap" }}>{data.message}</p>
               )}
               {data.recipient.status !== "pending" ? (
                 <div role="status">
-                  <h2>{data.recipient.status === "signed" ? "Ditt godkännande är registrerat." : "Du har nekat avtalet."}</h2>
-                  {data.recipient.status === "signed" && data.status === "completed" &&
+                  <h2>{data.recipient.status === "signed" ? "Ditt godkännande är registrerat." : data.recipient.status === "declined" ? "Du har nekat avtalet." : "Signeringen är avslutad."}</h2>
+                  {data.recipient.status === "signed" && data.status === "completed" && finalAvailable &&
                     <p>Slutdokumentet är klart att hämta ovan.</p>}
                   {data.recipient.status === "signed" && data.status === "finalizing" &&
                     <p>{data.finalizationFailed
@@ -353,10 +475,10 @@ export default function Signer() {
                   {data.recipient.status === "signed" && ["sent", "in_progress"].includes(data.status) &&
                     <p>Vi inväntar övriga mottagare.</p>}
                 </div>
+              ) : signingClosed && !decision.current ? (
+                <p role="status">{data.status === "cancelled" ? "Avsändaren har återkallat avtalet." : "Signeringsfristen har gått ut eller signeringen är avslutad."}</p>
               ) : data.waiting ? (
-                <p role="status">
-                  Väntar på att en tidigare mottagare ska signera.
-                </p>
+                <p role="status">Väntar på att en tidigare mottagare ska signera.</p>
               ) : (
                 <>
                   <h2>1. Läs dokumenten</h2>
@@ -380,9 +502,11 @@ export default function Signer() {
                       </button>
                     </div>
                     {preview?.id === doc.id && (
-                      <div className="pdf-preview">
+                      <div className="pdf-preview" onKeyDown={event => {
+                        if (event.key === "Escape") { event.preventDefault(); closePreview(); }
+                      }}>
                         <button type="button" className="secondary" ref={previewClose}
-                          onClick={() => { setPreview(null); previewOpener.current?.focus(); }}>
+                          onClick={closePreview}>
                           Stäng förhandsvisning av {preview.name}
                         </button>
                         {(doc.page_count ?? 1) > 1 && <label>
@@ -455,18 +579,17 @@ export default function Signer() {
                       Metod: godkännande via e-post. Denna åtgärd använder inte
                       BankID eller Freja eID.
                     </p>
-                    {seen.length !== data.documents.length && (
+                    {!allReviewed && (
                       <p role="status">
-                        {seen.length} av {data.documents.length} dokument visade eller hämtade.
-                        Öppna: {data.documents.filter(doc => !seen.includes(doc.id)).map(doc => doc.name).join(", ")}.
+                        {seenCount} av {data.documents.length} dokument visade eller hämtade.
+                        Öppna: {remaining.map(doc => doc.name).join(", ")}.
                       </p>
                     )}
                     {decision.current?.intent !== "decline" && <button
                       className="primary"
                       disabled={
-                        busy || openingDocument !== null ||
-                        (!decision.current &&
-                          (!consent || seen.length !== data.documents.length))
+                        busy || refreshing || openingDocument !== null ||
+                        (!decision.current && (signingClosed || !consent || !allReviewed))
                       }
                     >
                       {busy
@@ -480,7 +603,8 @@ export default function Signer() {
                     <>
                       {!decision.current && <button
                         className="text-button"
-                        disabled={busy}
+                        disabled={busy || refreshing || openingDocument !== null}
+                        aria-expanded={declining}
                         onClick={() => setDeclining(!declining)}
                       >
                         Neka avtalet
@@ -498,7 +622,7 @@ export default function Signer() {
                           </label>
                           <button
                             className="secondary"
-                            disabled={busy}
+                            disabled={busy || refreshing || openingDocument !== null}
                             onClick={() => decide("decline")}
                           >
                             {busy ? "Registrerar…" : decision.current ? "Försök registrera nekandet igen" : "Bekräfta att jag nekar avtalet"}

@@ -307,3 +307,25 @@ Tillämpa de sex databasmigreringarna före webb, Edge och worker. Workern kan a
 | 15. Ett läsfel efter skapad webhook kan leda till ett nytt skapandeförsök | Formuläret töms efter bekräftad skapning. Hemligheten och ett separat omläsningsbesked behålls. |
 
 Medlemskapskontrollen i checklistan har timeout, omförsök och en begränsad läsning. Hela webhookhemligheten läses inte längre upp via live-regionen. Förhandsgranskning av pris och underlag nollställs när automatisk laddning spärras. För 3DEC-21 visar administrationen den befintliga regeln om en betald API-period. Beslut om en separat pilot är fortfarande öppet.
+
+### Mottagarens signeringsvy
+
+| Fynd | Rättning |
+| --- | --- |
+| 1. Ett länkbyte i samma flik lämnar föregående avtal öppet | En ny länk får en egen signeringsvy och egna inmatningsvärden. |
+| 2. Ett avslutat mottagarbesök lämnar nedladdningar eller statusanrop igång | Anrop avbryts när vyn stängs eller länken byts. |
+| 3. Ett nätavbrott vid öppning ger generellt fel | Nätfel får ett eget besked i signeringsvyn. |
+| 4. Omförsök efter läsfel kräver en omladdning | Mottagaren kan öppna samma länk på nytt direkt i vyn. |
+| 5. Ett 429- eller 408-svar låser upp ett svar med okänt utfall | Mottagaren kan försöka igen med samma beslut och värden. |
+| 6. En tom eller trasig bekräftelse kan tolkas som ett registrerat svar | Vyn kräver en bekräftad mottagarstatus för att visa beslutet som klart. |
+| 7. Ett återkallat avtal ligger kvar efter misslyckad statusläsning | Avtalet och tillhörande PDF-filer rensas när tjänsten avvisar länken. |
+| 8. Tidigare dokumentgenomgång följer med till ett annat avtalsunderlag | Förhandsvisning, markerade dokument och värden rensas vid ändrat underlag. |
+| 9. Signeringsformuläret ligger öppet efter fristen | Vyn bevakar fristen och spärrar nya beslut även när fliken återupptas. |
+| 10. Formulärets inskickningsfunktion förlitar sig på knappen | Inskickningsfunktionen kontrollerar att samtliga nuvarande dokument öppnats och att godkännande markerats. |
+| 11. Samtidiga klick kan starta två anrop före omritning | Beslut, dokumentöppning och sluthämtning har omedelbart lås där anrop kan överlappa. |
+| 12. Förhandsvisningen saknar snabb väg tillbaka med tangentbordet | Escape stänger förhandsvisningen och återställer fokus. |
+| 13. Slutdokument kan begäras i övergången precis när fristen löper ut | Nedladdningen kontrollerar fristen också vid klick. |
+| 14. Ett färdigt avtal hänvisar till en nedladdning som har löpt ut | Hänvisningen visas så länge slutdokumenten är tillgängliga. |
+| 15. Mottagaren kan bara vänta vid långsam statusuppdatering | Manuell statusläsning finns vid väntan, pågående slutbehandling och ett osäkert beslut. |
+
+Kontrollerna i webben kompletterar tjänstens befintliga kontroll av signeringslänk, avtalsunderlag, samtycke, frist och beständig registrering. Ändringen berör enbart mottagarens webbgränssnitt.
