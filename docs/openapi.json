@@ -198,10 +198,10 @@
     },
     "/v1/billing": {
       "get": {
-        "summary": "Read the unconfigured payment model; no charges",
+        "summary": "Read payment configuration and effective API entitlement without initiating charges",
         "responses": {
           "200": {
-            "description": "Billing configuration"
+            "description": "Provider billing configuration, with paymentPeriod containing model, enabled, paidUntil and apiAccess"
           }
         }
       }
@@ -1982,7 +1982,7 @@
       },
       "post": {
         "summary": "Create, rotate or revoke all company keys",
-        "description": "Body: organizationId, action:create|rotate|revoke_all. Create also needs name(2..80), scopes (1..5 of envelopes:read/write,templates:read/write,billing:read), optional expiryDays integer0..365 (0 no expiry). Rotate needs id; inherits existing name/scopes/expiry, atomically revokes old key. Create/rotate returns key once only. Revoke_all affects all company keys, including rows beyond the list limit. Expired/revoked keys are rejected before idempotency cache replay. last_used_at updates at most once/minute on successful calls. No automatic POST retry; after unknown response inspect list and revoke/recreate if secret was lost.",
+        "description": "Body: organizationId, action:create|stage_rotation|confirm_rotation|rotate|revoke_all. Stage_rotation needs the original key id. It creates a replacement with the same scopes and keeps the original active. The replacement key is returned once and has an initial confirmation window of up to 24 hours. Confirm_rotation takes the replacement id, restores the original expiry and revokes the original. List responses identify an unconfirmed replacement with rotates_key_id. Create also needs name(2..80), scopes (1..5 of envelopes:read/write,templates:read/write,billing:read), optional expiryDays integer0..365 (0 no expiry). Rotate needs id; inherits existing name/scopes/expiry, atomically revokes old key. Create/rotate returns key once only. Revoke_all affects all company keys, including rows beyond the list limit. Expired/revoked keys are rejected before idempotency cache replay. last_used_at updates at most once/minute on successful calls. No automatic POST retry; after unknown response inspect list and revoke/recreate if secret was lost.",
         "responses": {
           "200": {
             "description": "Successful response in data envelope"
