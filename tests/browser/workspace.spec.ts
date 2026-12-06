@@ -430,6 +430,8 @@ test("public recipient: document review and explicit approval, no account requir
   const bytes = await pdf.save(),
     hash = createHash("sha256").update(bytes).digest("hex");
   let approved = false;
+  await page.setViewportSize({ width: 390, height: 844 });
+  const extraDocuments = Array.from({ length: 9 }, (_, i) => ({ id: `extra-doc-${i}`, name: `Extra bilaga ${i + 1}.pdf`, sha256: hash }));
   let documentAttempts = 0;
   let downloadAttempts = 0;
   let finalized = false;
@@ -506,6 +508,7 @@ test("public recipient: document review and explicit approval, no account requir
             documents: [
               { id: documentId, name: "kundavtal.pdf", sha256: hash },
               { id: "annex-doc", name: "bilaga.pdf", sha256: hash },
+              ...extraDocuments,
             ],
           },
         }),
@@ -522,11 +525,24 @@ test("public recipient: document review and explicit approval, no account requir
   const openDocument = page.getByRole("button", { name: "Öppna dokument kundavtal.pdf" });
   await openDocument.click();
   await expect(page.locator(".list-row").getByRole("alert")).toContainText("kundavtal.pdf");
-  await openDocument.click();
+  await openDocument.press("Enter");
   await expect(page.locator(".list-row").getByRole("alert")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Hämta kundavtal.pdf" })).toHaveAttribute("download", "kundavtal.pdf");
   await expect(page.getByText("Öppnat", { exact: true })).toBeVisible();
+  const closePreview = page.getByRole("button", { name: "Stäng förhandsvisning av kundavtal.pdf" });
+  await expect(closePreview).toBeFocused();
+  await expect(closePreview).toBeInViewport();
+  await closePreview.press("Enter");
+  await expect(openDocument).toBeFocused();
   await page.getByRole("button", { name: "Öppna dokument bilaga.pdf" }).click();
+  await expect(page.getByRole("button", { name: "Stäng förhandsvisning av bilaga.pdf" })).toBeFocused();
+  await openDocument.press("Enter");
+  await expect(closePreview).toBeFocused();
+  expect(documentAttempts).toBe(3);
+  for (const doc of extraDocuments) {
+    await page.getByRole("button", { name: `Öppna dokument ${doc.name}`, exact: true }).click();
+    await expect(page.getByRole("button", { name: `Stäng förhandsvisning av ${doc.name}`, exact: true })).toBeFocused();
+  }
   await expect(page.getByRole("group", { name: "bilaga.pdf" }).getByLabel("Ditt namn · bilaga.pdf · sida 2", { exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "kundavtal.pdf" }).getByLabel("Ditt namn · kundavtal.pdf · sida 1 *", { exact: true })).toBeVisible();
   await page.getByLabel("Ditt namn · kundavtal.pdf · sida 1 *", { exact: true }).fill("Anna Andersson");
