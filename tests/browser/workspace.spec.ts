@@ -426,6 +426,7 @@ test("public recipient: document review and explicit approval, no account requir
   const { createHash } = await import("node:crypto");
   const pdf = await PDFDocument.create();
   pdf.addPage([595, 842]);
+  pdf.addPage([595, 842]);
   const bytes = await pdf.save(),
     hash = createHash("sha256").update(bytes).digest("hex");
   let approved = false;
@@ -500,9 +501,11 @@ test("public recipient: document review and explicit approval, no account requir
                 page: 0,
                 documentId,
               },
+              { id: "extra-field", label: "Ditt namn", type: "text", required: false, page: 1, documentId: "annex-doc" },
             ],
             documents: [
               { id: documentId, name: "kundavtal.pdf", sha256: hash },
+              { id: "annex-doc", name: "bilaga.pdf", sha256: hash },
             ],
           },
         }),
@@ -523,7 +526,10 @@ test("public recipient: document review and explicit approval, no account requir
   await expect(page.locator(".list-row").getByRole("alert")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Hämta kundavtal.pdf" })).toHaveAttribute("download", "kundavtal.pdf");
   await expect(page.getByText("Öppnat", { exact: true })).toBeVisible();
-  await page.getByLabel("Ditt namn *", { exact: true }).fill("Anna Andersson");
+  await page.getByRole("button", { name: "Öppna dokument bilaga.pdf" }).click();
+  await expect(page.getByRole("group", { name: "bilaga.pdf" }).getByLabel("Ditt namn · bilaga.pdf · sida 2", { exact: true })).toBeVisible();
+  await expect(page.getByRole("group", { name: "kundavtal.pdf" }).getByLabel("Ditt namn · kundavtal.pdf · sida 1 *", { exact: true })).toBeVisible();
+  await page.getByLabel("Ditt namn · kundavtal.pdf · sida 1 *", { exact: true }).fill("Anna Andersson");
   await page.getByLabel("Fullständigt namn *",{exact:true}).fill("Anna Andersson");
   const identityField = page.getByLabel("Personnummer (ÅÅÅÅMMDDNNNN) *", { exact: true });
   await identityField.pressSequentially("1990 01 01 0017");
