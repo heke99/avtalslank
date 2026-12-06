@@ -131,6 +131,7 @@ const date = (s: string) =>
     day: "numeric",
     month: "short",
     year: "numeric",
+    timeZone: "Europe/Stockholm",
   }).format(new Date(s));
 type AgreementPdfRegistration = { p_org: string; p_envelope: string; p_id: string; p_name: string; p_sha256: string; p_byte_size: number };
 async function uploadAgreementPdf(
@@ -181,6 +182,27 @@ function App() {
     [query, setQuery] = useState(""),
     [agreementPage,setAgreementPage]=useState(0),
     [mobileMenu, setMobileMenu] = useState(false);
+  const mobileMenuButton = useRef<HTMLButtonElement>(null);
+  const signedOpenRequest = useRef(0);
+  const invalidDateRange = view === "agreements" && !!dateFrom && !!dateTo && dateFrom > dateTo;
+  function resetAgreementFilters() {
+    setQuery("");
+    setStatusFilter("");
+    setDateFrom("");
+    setDateTo("");
+    setAgreementSort("latest");
+    setAgreementPage(0);
+  }
+  useEffect(() => {
+    if (!mobileMenu) return;
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      setMobileMenu(false);
+      mobileMenuButton.current?.focus();
+    }
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [mobileMenu]);
   const org = orgs.find((o) => o.id === orgId);
   const filteredAgreements=filterAgreements(envelopes,{organizationId:orgId,query:view==='overview'?'':query,status:view==='overview'?'':statusFilter,from:view==='overview'?'':dateFrom,to:view==='overview'?'':dateTo,sort:view==='overview'?'latest':agreementSort});
   const page=Math.max(0,Math.min(agreementPage,Math.ceil(filteredAgreements.length/100)-1));
@@ -261,6 +283,7 @@ function App() {
   useEffect(() => {
     setSelected(null);
     setCreating(false);
+    resetAgreementFilters();
     setEnvelopes([]);setTemplates([]);
     if (orgId) reload().catch(notify);
   }, [orgId]);
@@ -275,8 +298,24 @@ function App() {
       setBusy(false);
     }
   }
+  async function openSignedAgreement(id: string) {
+    const request = ++signedOpenRequest.current;
+    const requestedScope = scope.current;
+    setNotice("");
+    try {
+      const result = await bounded(supabase.from("al_envelopes")
+        .select("*").eq("organization_id", orgId).eq("id", id).single());
+      if (request !== signedOpenRequest.current || scope.current !== requestedScope) return;
+      if (result.error) throw result.error;
+      setSelected(result.data);
+    } catch (error) {
+      if (request === signedOpenRequest.current && scope.current === requestedScope) notify(error);
+    }
+  }
+
   function navigateWorkspace(nextView: string) {
     if (draftDirty && !confirm("Du har osparade ändringar. Vill du lämna utkastet?")) return;
+    signedOpenRequest.current++;
     setDraftDirty(false);
     setView(nextView);
     setCreating(false);
@@ -312,7 +351,7 @@ function App() {
     <RegistrationGate key={session.user.id} session={session} organizations={orgs}
       loadOrganizations={loadOrgs}
       onComplete={async id=>{if(await loadOrgs())setOrgId(id);}}><div className="shell">
-      <aside className={`sidebar ${mobileMenu ? "open" : ""}`}>
+      <aside id="workspace-sidebar" className={`sidebar ${mobileMenu ? "open" : ""}`}>
         <Brand /><PlatformAdminLink/>
         <button className="organization" onClick={() => setModal("org")}>
           <span className="org-avatar">{org?.name?.slice(0, 1) ?? "+"}</span>
@@ -384,7 +423,10 @@ function App() {
         <header className="topbar">
           <button
             className="icon mobile-only"
-            aria-label="Öppna meny"
+            ref={mobileMenuButton}
+            aria-label={mobileMenu ? "Stäng meny" : "Öppna meny"}
+            aria-expanded={mobileMenu}
+            aria-controls="workspace-sidebar"
             onClick={() => setMobileMenu(!mobileMenu)}
           >
             <Menu />
@@ -523,7 +565,7 @@ function App() {
                   </button>
                 )}
               </div>
-              {view === "overview" && <GettingStarted key={orgId} orgId={orgId} envelopes={envelopes.filter(e=>e.organization_id===orgId).length} templates={templates.length} open={setView}/>}
+              {view === "overview" && <GettingStarted key={orgId} orgId={orgId} envelopes={envelopes.filter(e=>e.organization_id===orgId).length} templates={templates.length} personal={org?.kind === "personal"} open={navigateWorkspace} createDraft={() => setCreating(true)}/>}
               {view === "overview" && (
                 <>
                   <div className="stats">
@@ -548,6 +590,12 @@ function App() {
                         ).length,
                         icon: Clock,
                         desc: "Hos dina mottagare",
+                      },
+                      {
+                        label: "Slutdokument framställs",
+                        value: envelopes.filter((e) => e.status === "finalizing").length,
+                        icon: FileText,
+                        desc: "Godkända av mottagarna",
                       },
                       {
                         label: "Färdiga avtal",
@@ -583,7 +631,7 @@ function App() {
                     {view === "overview" ? (
                       <button
                         className="text-button"
-                        onClick={() => setView("agreements")}
+                        onClick={() => { resetAgreementFilters(); navigateWorkspace("agreements"); }}
                       >
                         Visa alla <ArrowRight size={16} />
                       </button>
@@ -607,9 +655,9 @@ function App() {
                       </label></>
                     )}
                   </div>
-                  {view==='agreements'&&<SignedAgreementSearch key={orgId} orgId={orgId} onOpen={id=>action(async()=>{const requestedScope=scope.current;const r=await bounded(supabase.from('al_envelopes').select('*').eq('organization_id',orgId).eq('id',id).single());if(scope.current!==requestedScope)return;if(r.error)throw r.error;setSelected(r.data);})}/>}
-                  {view==='agreements'&&<div className="agreement-controls"><label>Sortera avtal<select value={agreementSort} onChange={e=>setAgreementSort(e.target.value as typeof agreementSort)}><option value="latest">Senast uppdaterade</option><option value="oldest">Äldst uppdaterade</option><option value="title">Avtalsnamn A–Ö</option></select></label><label>Uppdaterad från<input type="date" value={dateFrom} onChange={e=>setDateFrom(e.target.value)}/></label><label>Uppdaterad till<input type="date" value={dateTo} onChange={e=>setDateTo(e.target.value)}/></label><button className="secondary" onClick={()=>{setQuery('');setStatusFilter('');setDateFrom('');setDateTo('');setAgreementSort('latest');}}>Rensa filter</button><button className="secondary" disabled={!displayedAgreements.length} onClick={exportAgreements}>Exportera visade avtal (CSV)</button><p>{displayedAgreements.length} visade av {envelopes.filter(e=>e.organization_id===orgId).length} inlästa avtal. Upp till 100 rader per sida kan visas och exporteras. Datum avser svensk tid.</p>{dateFrom&&dateTo&&dateFrom>dateTo&&<p role="alert">Fråndatum behöver vara före eller samma dag som tilldatum.</p>}</div>}
-                  {envelopes.length === 0 ? (
+                  {view==='agreements'&&<SignedAgreementSearch key={orgId} orgId={orgId} onOpen={openSignedAgreement}/>}
+                  {view==='agreements'&&<div className="agreement-controls"><label>Sortera avtal<select value={agreementSort} onChange={e=>setAgreementSort(e.target.value as typeof agreementSort)}><option value="latest">Senast uppdaterade</option><option value="oldest">Äldst uppdaterade</option><option value="title">Avtalsnamn A–Ö</option></select></label><label>Uppdaterad från<input type="date" value={dateFrom} onChange={e=>setDateFrom(e.target.value)}/></label><label>Uppdaterad till<input type="date" value={dateTo} onChange={e=>setDateTo(e.target.value)}/></label><button className="secondary" onClick={resetAgreementFilters}>Rensa filter</button><button className="secondary" disabled={!displayedAgreements.length} onClick={exportAgreements}>Exportera visade avtal (CSV)</button><p>{displayedAgreements.length} visade av {envelopes.filter(e=>e.organization_id===orgId).length} inlästa avtal. Upp till 100 rader per sida kan visas och exporteras. Datum avser svensk tid.</p>{invalidDateRange&&<p role="alert">Fråndatum behöver vara före eller samma dag som tilldatum.</p>}</div>}
+                  {invalidDateRange ? null : envelopes.length === 0 ? (
                     <Empty
                       icon={<FileText size={27} />}
                       title="Inga avtal ännu"
@@ -651,6 +699,7 @@ function App() {
                                     <span>
                                       <strong>{e.title}</strong>
                                       <small>Version {e.generation}</small>
+                                      <small className="agreement-mobile-date">Uppdaterat {date(e.updated_at)}</small>
                                     </span>
                                   </button>
                                 </td>
