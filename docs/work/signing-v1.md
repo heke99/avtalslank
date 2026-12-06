@@ -373,3 +373,25 @@ Kontrollerna i webben kompletterar tjänstens befintliga kontroll av signeringsl
 | 15. Samtidiga klick kan tillämpa samma mall på samma uppsättning fält | Efter en kopiering måste fältlistan uppdateras innan nästa klick kan tillämpa mallen. |
 
 Granskningen och fältkopieringen ligger i webben. Befintliga serverkontroller för avtalsversion, prisreferens, fält, arbetsyta och signeringsberedskap används vid sparning och utskick.
+
+### Mottagarredigering, PDF-förhandsvisning och utkastkopior
+
+| Fynd | Rättning |
+| --- | --- |
+| 1. Samtidiga inskick kan starta flera avtalsåtgärder | Detaljvyn reserverar åtgärden direkt före anropet. |
+| 2. Stängning av mottagarformuläret kan kasta osparade värden utan varning | Ändrade värden skyddas med en bekräftelse. |
+| 3. Navigering från mottagarsteget kan kasta ändringar | Mottagarformulärets osparade värden ingår i utkastets navigeringsskydd. |
+| 4. Öppning och stängning av mottagarformuläret kan lämna tangentbordsfokus på fel plats | Fokus går till formuläret och tillbaka till redigeringsknappen. |
+| 5. Mottagaruppgifter kan ändras medan ett pågående anrop sparar de tidigare värdena | Inmatningen och val av sparad kontakt pausas medan åtgärden pågår. |
+| 6. En redigering utan ändrade värden kan skapa en onödig sparning | Spara-knappen väntar på en ändring och en tillgänglig signeringsmetod. |
+| 7. Ett mottagarnamn som består av blanksteg kan passera formuläret | Namnet trimmas och valideras före anropet. |
+| 8. Ett ofullständigt svar vid tillägg eller redigering kan stänga eller rensa formuläret som om ändringen sparats | Sparbeskedet kontrolleras innan formuläret nollställs. |
+| 9. Ett ofullständigt granskningsunderlag kan behandlas som om det saknade beroende PDF-fält | Borttagning avbryts om fältlistan inte kan läsas och valideras. |
+| 10. En försenad PDF-hämtning kan öppna en tidigare dokumentversion eller lämna en oanvänd förhandsvisning | Hämtningen får bara öppna aktuell förhandsvisning för samma dokument. |
+| 11. En felaktig kontrollsumma kan döljas bakom ett allmänt felmeddelande | Dokumentets kontrollsumma får ett eget besked. |
+| 12. Förhandsvisningen saknar snabb tangentbordsväg ut | Escape stänger förhandsvisningen och återställer fokus. |
+| 13. Ett ofullständigt svar vid ny PDF-kontroll kan ändra statusen felaktigt | Vyn kräver rätt dokument-ID och bekräftad köstatus. |
+| 14. Ett kopieringssvar kan återöppna källavtalet eller visa ett oväntat avtal | Vyn kräver ett nytt utkast i samma arbetsyta. |
+| 15. Ett osäkert kopieringssvar kan följas av ännu en kopia från samma formulär | Användaren får kontrollera avtalslistan före ett nytt försök. |
+
+Verifieringen använder syntetiska mottagare, dokument och kontrollerade API-svar.

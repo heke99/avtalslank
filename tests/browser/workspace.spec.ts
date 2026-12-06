@@ -3856,3 +3856,72 @@ test("operational status retains only the last confirmed figures when refresh da
   await expect(page.getByText("Senast bekräftade driftstatus",{exact:true})).toBeVisible();
   await expect(page.getByText("I kö: 3",{exact:true})).toBeVisible();
 });
+
+test("recipient edits survive cancelled dismissal and concurrent submits save only once", async ({page}) => {
+  const draft = {id:editorEnvelopeId,organization_id:org,title:"Mottagarutkast",status:"draft",generation:1,updated_at:"2026-11-17T10:00:00Z"};
+  const recipient = {id:editorRecipientId,name:"Tidigare namn",email:"recipient@example.invalid",method:"email_approval",position:1};
+  await workspace(page,[draft],[recipient]);
+  await page.route("**/rest/v1/rpc/al_capabilities",route=>route.fulfill({json:[{method:"email_approval",enabled:true}]}));
+  let calls = 0;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {release=resolve;});
+  await page.route("**/rest/v1/rpc/al_edit_recipient_checked",async route => {
+    calls++;
+    expect(route.request().postDataJSON().p_name).toBe("Uppdaterat namn");
+    await gate;
+    return route.fulfill({json:{...recipient,name:"Uppdaterat namn"}});
+  });
+  await page.reload();
+  await page.getByRole("button",{name:"Öppna Mottagarutkast"}).click();
+  await page.getByRole("button",{name:"Till mottagare"}).click();
+  await page.getByRole("button",{name:"Redigera",exact:true}).click();
+  const form = page.locator("#recipient-edit-"+editorRecipientId);
+  const name = form.getByLabel("Namn",{exact:true});
+  await expect(name).toBeFocused();
+  await name.fill(" Uppdaterat namn ");
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.getByRole("button",{name:"Stäng redigering"}).click();
+  await expect(name).toHaveValue(" Uppdaterat namn ");
+  await form.evaluate((element: HTMLFormElement)=>{element.requestSubmit();element.requestSubmit();});
+  await expect(name).toBeDisabled();
+  await expect.poll(()=>calls).toBe(1);
+  release();
+  await expect(form).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Redigera",exact:true})).toBeFocused();
+  expect(calls).toBe(1);
+});
+
+test("incomplete field information prevents document removal", async ({page}) => {
+  const draft = {id:editorEnvelopeId,organization_id:org,title:"Utkast för borttagning",status:"draft",generation:1,updated_at:"2026-11-17T10:00:00Z"};
+  await workspace(page,[draft],[],[],[{id:editorDocId,name:"Bilaga.pdf",status:"ready",byte_size:100}]);
+  await page.route("**/v1/envelopes/*/prepare?**",route=>route.fulfill({json:{data:{envelope:{}}}}));
+  let removals = 0;
+  await page.route("**/rest/v1/rpc/al_remove_document",route => {
+    removals++;
+    return route.fulfill({json:{ok:true}});
+  });
+  await page.getByRole("button",{name:"Öppna Utkast för borttagning"}).click();
+  await page.getByRole("button",{name:"Ta bort från utkast"}).click();
+  await expect(page.getByRole("alert")).toContainText("Tjänsten gav ett oväntat svar");
+  await expect(page.getByText("Bilaga.pdf",{exact:true})).toBeVisible();
+  expect(removals).toBe(0);
+});
+
+test("an unconfirmed draft copy cannot be submitted a second time in the same form", async ({page}) => {
+  const draft = {id:editorEnvelopeId,organization_id:org,title:"Källavtal",status:"draft",generation:1,updated_at:"2026-11-17T10:00:00Z"};
+  await workspace(page,[draft]);
+  let writes = 0;
+  await page.route("**/rest/v1/rpc/al_duplicate_draft",route => {
+    writes++;
+    return route.fulfill({json:{id:draft.id,organization_id:org,status:"draft"}});
+  });
+  await page.getByRole("button",{name:"Öppna Källavtal"}).click();
+  await page.getByRole("button",{name:"Kopiera till nytt utkast"}).click();
+  await expect(page.getByLabel("Nytt avtalsnamn")).toBeFocused();
+  const copy = page.getByRole("button",{name:"Skapa kopia",exact:true});
+  await copy.click();
+  await expect(page.getByText("Kopieringen kunde inte bekräftas.",{exact:false})).toBeVisible();
+  await expect(copy).toBeDisabled();
+  await expect(page.getByRole("heading",{name:"Källavtal"})).toBeVisible();
+  expect(writes).toBe(1);
+});
