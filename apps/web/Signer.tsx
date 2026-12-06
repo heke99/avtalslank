@@ -1,3 +1,4 @@
+import { signedDocumentName } from "../../packages/signing/src/download-name";
 import {signingDecisionFits} from "../../packages/signing/src/decision";
 import { normalizePersonalNumber } from "../../packages/signing/src/identity";
 import React, { useEffect, useRef, useState } from "react";
@@ -36,11 +37,16 @@ export default function Signer() {
     [consent, setConsent] = useState(false),
     [reason, setReason] = useState(""),
     [declining, setDeclining] = useState(false),
-    [preview, setPreview] = useState<string | null>(null),
-    [seen, setSeen] = useState<string[]>([]),
-    [done, setDone] = useState("");
+    [preview, setPreview] = useState<{ id: string; url: string; name: string } | null>(null),
+    [downloadError, setDownloadError] = useState<{ id: string; message: string } | null>(null),
+    [openingDocument, setOpeningDocument] = useState<string | null>(null),
+    [documentError, setDocumentError] = useState<{ id: string; message: string } | null>(null),
+    [seen, setSeen] = useState<string[]>([]);
   const [signedName,setSignedName]=useState(""),[personalNumber,setPersonalNumber]=useState("");
-  const decision = useRef<unknown>(null);
+  const [identityError, setIdentityError] = useState<"name" | "number" | null>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const numberInput = useRef<HTMLInputElement>(null);
+  const decision = useRef<{ intent: "approve" | "decline" } & Record<string, unknown> | null>(null);
   async function request(action: string, body: Record<string, unknown> = {}) {
     const controller=new AbortController();
     const timer=setTimeout(()=>controller.abort(),20000);
@@ -103,42 +109,72 @@ export default function Signer() {
   }, [token]);
   useEffect(
     () => () => {
-      if (preview) URL.revokeObjectURL(preview);
+      if (preview) URL.revokeObjectURL(preview.url);
     },
     [preview],
   );
   useEffect(()=>{
-    if(!data || data.recipient.status!=="signed" || !["sent","in_progress","finalizing"].includes(data.status))return;
+    const awaitingTurn = data?.recipient.status === "pending" && data.waiting;
+    const awaitingCompletion = data?.recipient.status === "signed" && ["sent", "in_progress", "finalizing"].includes(data.status);
+    if (!awaitingTurn && !awaitingCompletion) return;
     let active=true,inFlight=false;const timer=setInterval(()=>{if(inFlight)return;inFlight=true;request("view").then(r=>r.json()).then(r=>{if(active){setData(r.data);setError('');}}).catch(e=>{if(active)showError(e);}).finally(()=>{inFlight=false;});},5000);
     return ()=>{active=false;clearInterval(timer);};
-  },[data?.status,data?.recipient.status]);
-  async function openDocument(doc: SignerData["documents"][number]) {
-    setBusy(true);
-    setError("");
+  },[data?.status,data?.recipient.status,data?.waiting]);
+  const previewClose = useRef<HTMLButtonElement>(null);
+  const previewOpener = useRef<HTMLButtonElement | null>(null);
+  const verifiedDocuments = useRef(new Map<string, Blob>());
+  useEffect(() => { previewClose.current?.focus(); }, [preview]);
+
+  async function openDocument(doc: SignerData["documents"][number], opener: HTMLButtonElement) {
+    setOpeningDocument(doc.id);
+    setDocumentError(null);
+    const key = JSON.stringify([data?.snapshotHash, doc.id, doc.sha256]);
     try {
-      const r = await request("document", { documentId: doc.id });
-      const bytes = new Uint8Array(await r.arrayBuffer());
-      if ((await sha256Hex(bytes)) !== doc.sha256)
-        throw Error("ORIGINAL_CHANGED");
-      setPreview(
-        URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })),
-      );
-      setSeen((s) => (s.includes(doc.id) ? s : [...s, doc.id]));
+      let blob = verifiedDocuments.current.get(key);
+      if (!blob) {
+        const response = await request("document", { documentId: doc.id });
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if ((await sha256Hex(bytes)) !== doc.sha256) throw Error("ORIGINAL_CHANGED");
+        blob = new Blob([bytes], { type: "application/pdf" });
+        if (blob.size <= 10 * 1024 * 1024) {
+          const cache = verifiedDocuments.current;
+          if (cache.size >= 2) {
+            const oldest = cache.keys().next().value;
+            if (oldest !== undefined) cache.delete(oldest);
+          }
+          cache.set(key, blob);
+        }
+      }
+      previewOpener.current = opener;
+      setPreview({ id: doc.id, url: URL.createObjectURL(blob), name: doc.name });
+      setSeen(current => current.includes(doc.id) ? current : [...current, doc.id]);
     } catch (e) {
-      showError(e);
+      setDocumentError({ id: doc.id, message: friendlyError((e as Error).message) });
     } finally {
-      setBusy(false);
+      setOpeningDocument(null);
     }
   }
   async function decide(intent: "approve" | "decline") {
-    if (!data) return;
-    setBusy(true);
+    if (!data || (decision.current && decision.current.intent !== intent)) return;
     setError("");
+    setIdentityError(null);
+    let normalizedNumber = "";
     // Freeze the first submitted decision for exact retry after an unknown response.
     if (!decision.current && intent === "approve") {
-      try {normalizePersonalNumber(personalNumber);if(signedName.trim().length<2)throw Error("INVALID_SIGNER_IDENTITY");}
-      catch {setError("Ange fullständigt namn och ett giltigt personnummer med tolv siffror (ÅÅÅÅMMDDNNNN).");setBusy(false);return;}
+      if (signedName.trim().length < 2) {
+        setIdentityError("name");
+        nameInput.current?.focus();
+        return;
+      }
+      try {
+        normalizedNumber = normalizePersonalNumber(personalNumber);
+      } catch {
+        setIdentityError("number");
+        numberInput.current?.focus();
+        return;
+      }
     }
+    setBusy(true);
     if (!decision.current)
       decision.current = {
         intent,
@@ -146,7 +182,7 @@ export default function Signer() {
         consentVersion: "email-approval-v1",
         consent: !!consent,
         values: intent === "approve" ? values : {},
-        ...(intent === "approve" ? {identity:{name:signedName.trim(),personalNumber:normalizePersonalNumber(personalNumber)}} : {}),
+        ...(intent === "approve" ? {identity:{name:signedName.trim(),personalNumber:normalizedNumber}} : {}),
         ...(intent === "decline" ? { reason } : {}),
       };
     if(!signingDecisionFits(decision.current)){
@@ -157,12 +193,20 @@ export default function Signer() {
       const response = await request("decide", { decision: decision.current });
       const r = await response.json();
       setData({...data,recipient:{...data.recipient,status:r.data.status},status:r.data.envelopeStatus??data.status});
-      setDone(
-        r.data.status === "signed"
-          ? "Ditt godkännande är registrerat."
-          : "Du har nekat avtalet.",
-      );
     } catch (e) {
+      if (e instanceof Error && e.message === "LINK_ALREADY_USED") {
+        try {
+          const response = await request("view");
+          const latest = (await response.json()).data as SignerData;
+          if (latest.recipient.status !== "pending") {
+            decision.current = null;
+            setData(latest);
+            return;
+          }
+        } catch {
+          // Keep the original error if the refreshed status is unavailable.
+        }
+      }
       if (
         (e as { httpStatus?: number }).httpStatus &&
         (e as { httpStatus: number }).httpStatus < 500
@@ -175,19 +219,26 @@ export default function Signer() {
   }
   async function downloadFinal(documentId: string) {
     setBusy(true);
+    setDownloadError(null);
     try {
       const r = await request(documentId === "evidence" ? "evidence" : "final", { documentId });
       const url = URL.createObjectURL(await r.blob());
       const a = document.createElement("a");
       a.href = url;
-      a.download = documentId === "evidence" ? "bevisarkiv.zip" : "signerat-avtal.pdf";
+      a.download = documentId === "evidence" ? "bevisarkiv.zip" : signedDocumentName(documentId, data?.documents ?? []);
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
-      showError(e);
+      setDownloadError({ id: documentId, message: friendlyError((e as Error).message) });
     } finally {
       setBusy(false);
     }
+  }
+  const fieldsByDocument = new Map<string, Field[]>();
+  for (const field of data?.fields ?? []) {
+    const group = fieldsByDocument.get(field.documentId);
+    if (group) group.push(field);
+    else fieldsByDocument.set(field.documentId, [field]);
   }
   return (
     <main className="signer-page">
@@ -228,31 +279,34 @@ export default function Signer() {
                   <div className="operation-tools">
                     <h2>Avtalet är färdigt</h2><p>Hämta slutdokumentet eller bevisarkivet. En bekräftelse skickas också via e-post.</p>
                     <button className="secondary" disabled={busy} onClick={()=>downloadFinal("evidence")}>Hämta bevisarkiv</button>
+                    {downloadError?.id === "evidence" && <p role="alert">{downloadError.message}</p>}
                     {data.documents.map((doc) => (
+                      <React.Fragment key={doc.id}>
                       <button
                         className="secondary"
                         disabled={busy}
-                        key={doc.id}
                         onClick={() => downloadFinal(doc.id)}
                       >
                         Hämta signerat {doc.name}
                       </button>
+                      {downloadError?.id === doc.id && <p role="alert">{downloadError.message}</p>}
+                      </React.Fragment>
                     ))}
                   </div>
                 )}
               {data.message && (
                 <p style={{ whiteSpace: "pre-wrap" }}>{data.message}</p>
               )}
-              {done ? (
+              {data.recipient.status !== "pending" ? (
                 <div role="status">
-                  <h2>{done}</h2>
-                  <p>{data.status === "completed" ? "Slutdokumentet är klart att hämta ovan." : "Vi inväntar övriga mottagare eller framställer slutdokumentet. Sidan uppdateras automatiskt."}</p>
+                  <h2>{data.recipient.status === "signed" ? "Ditt godkännande är registrerat." : "Du har nekat avtalet."}</h2>
+                  {data.recipient.status === "signed" && data.status === "completed" &&
+                    <p>Slutdokumentet är klart att hämta ovan.</p>}
+                  {data.recipient.status === "signed" && data.status === "finalizing" &&
+                    <p>Slutdokumentet framställs.</p>}
+                  {data.recipient.status === "signed" && ["sent", "in_progress"].includes(data.status) &&
+                    <p>Vi inväntar övriga mottagare.</p>}
                 </div>
-              ) : data.recipient.status !== "pending" ? (
-                <p role="status">
-                  Du har redan besvarat avtalet. Status:{" "}
-                  {data.recipient.status === "signed" ? "Godkänt" : "Nekat"}.
-                </p>
               ) : data.waiting ? (
                 <p role="status">
                   Väntar på att en tidigare mottagare ska signera.
@@ -261,30 +315,36 @@ export default function Signer() {
                 <>
                   <h2>1. Läs dokumenten</h2>
                   {data.documents.map((doc) => (
-                    <div className="list-row" key={doc.id}>
+                    <React.Fragment key={doc.id}>
+                    <div className="list-row">
                       <span className="grow">
                         <strong>{doc.name}</strong>
                         <small>
                           {seen.includes(doc.id) ? "Öppnat" : "Ej öppnat"}
                         </small>
+                        {documentError?.id === doc.id && <small role="alert">{doc.name}: {documentError.message}</small>}
                       </span>
                       <button
                         className="secondary"
-                        disabled={busy}
-                        onClick={() => openDocument(doc)}
+                        disabled={busy || openingDocument !== null}
+                        aria-label={`Öppna dokument ${doc.name}`}
+                        onClick={event => openDocument(doc, event.currentTarget)}
                       >
-                        Öppna dokument
+                        {openingDocument === doc.id ? "Öppnar…" : "Öppna dokument"}
                       </button>
                     </div>
+                    {preview?.id === doc.id && (
+                      <div className="pdf-preview">
+                        <button type="button" className="secondary" ref={previewClose}
+                          onClick={() => { setPreview(null); previewOpener.current?.focus(); }}>
+                          Stäng förhandsvisning av {preview.name}
+                        </button>
+                        <iframe title={preview.name} src={preview.url} />
+                        <a href={preview.url} download={preview.name}>Hämta {preview.name}</a>
+                      </div>
+                    )}
+                    </React.Fragment>
                   ))}
-                  {preview && (
-                    <div className="pdf-preview">
-                      <iframe title="Dokument för signering" src={preview} />
-                      <a href={preview} download="document.pdf">
-                        Hämta dokumentet
-                      </a>
-                    </div>
-                  )}
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
@@ -296,12 +356,22 @@ export default function Signer() {
                       disabled={busy || Boolean(decision.current)}
                       className="signer-fields"
                     >
-                      <label>Fullständigt namn *<input autoComplete="name" required maxLength={120} value={signedName} onChange={e=>setSignedName(e.target.value)}/></label>
-                      <label>Personnummer (ÅÅÅÅMMDDNNNN) *<input inputMode="numeric" required maxLength={13} value={personalNumber} onChange={e=>setPersonalNumber(e.target.value)}/></label>
+                      <label>Fullständigt namn *<input ref={nameInput} autoComplete="name" required maxLength={120} value={signedName}
+                        aria-invalid={identityError === "name" || undefined} aria-describedby={identityError === "name" ? "signer-name-error" : undefined}
+                        onChange={e => { setSignedName(e.target.value); if (identityError === "name") setIdentityError(null); }}/></label>
+                      {identityError === "name" && <p id="signer-name-error" role="alert">Ange fullständigt namn.</p>}
+                      <label>Personnummer (ÅÅÅÅMMDDNNNN) *<input ref={numberInput} inputMode="numeric" required value={personalNumber}
+                        aria-invalid={identityError === "number" || undefined} aria-describedby={identityError === "number" ? "signer-number-error" : undefined}
+                        onChange={e => { setPersonalNumber(e.target.value); if (identityError === "number") setIdentityError(null); }}/></label>
+                      {identityError === "number" && <p id="signer-number-error" role="alert">Ange ett giltigt personnummer med tolv siffror.</p>}
                       <p>Uppgifterna anges av dig och verifieras inte med e-legitimation. Namn och personnummer tas med i det signerade dokumentet och bevisarkivet. Tidpunkt och eventuell vidarebefordrad IP-adress registreras också.</p>
-                      {data.fields.map((f) => (
+                      {Array.from(fieldsByDocument, ([id, fields]) => {
+                        const documentName = data.documents.find(doc => doc.id === id)?.name ?? "Dokument";
+                        return <fieldset key={id} className="signer-fields">
+                          <legend>{documentName}</legend>
+                          {fields.map((f) => (
                         <label key={f.id}>
-                          {f.label}
+                          {f.label} · {documentName} · sida {f.page + 1}
                           {f.required ? " *" : ""}
                           <input
                             type={f.type === "date" ? "date" : "text"}
@@ -313,7 +383,9 @@ export default function Signer() {
                             }
                           />
                         </label>
-                      ))}
+                          ))}
+                        </fieldset>;
+                      })}
                       <label className="checkbox">
                         <input
                           type="checkbox"
@@ -329,10 +401,16 @@ export default function Signer() {
                       Metod: godkännande via e-post. Denna åtgärd använder inte
                       BankID eller Freja eID.
                     </p>
-                    <button
+                    {seen.length !== data.documents.length && (
+                      <p role="status">
+                        {seen.length} av {data.documents.length} dokument öppnade.
+                        Öppna: {data.documents.filter(doc => !seen.includes(doc.id)).map(doc => doc.name).join(", ")}.
+                      </p>
+                    )}
+                    {decision.current?.intent !== "decline" && <button
                       className="primary"
                       disabled={
-                        busy ||
+                        busy || openingDocument !== null ||
                         (!decision.current &&
                           (!consent || seen.length !== data.documents.length))
                       }
@@ -342,23 +420,24 @@ export default function Signer() {
                         : decision.current
                           ? "Försök registrera samma svar igen"
                           : "Godkänn avtal"}
-                    </button>
+                    </button>}
                   </form>
-                  {!decision.current && (
+                  {decision.current?.intent !== "approve" && (
                     <>
-                      <button
+                      {!decision.current && <button
                         className="text-button"
                         disabled={busy}
                         onClick={() => setDeclining(!declining)}
                       >
                         Neka avtalet
-                      </button>
+                      </button>}
                       {declining && (
                         <div className="operation-form">
                           <label>
                             Orsak (valfritt)
                             <textarea
                               maxLength={500}
+                              disabled={busy || Boolean(decision.current)}
                               value={reason}
                               onChange={(e) => setReason(e.target.value)}
                             />
@@ -368,7 +447,7 @@ export default function Signer() {
                             disabled={busy}
                             onClick={() => decide("decline")}
                           >
-                            Bekräfta att jag nekar avtalet
+                            {busy ? "Registrerar…" : decision.current ? "Försök registrera nekandet igen" : "Bekräfta att jag nekar avtalet"}
                           </button>
                         </div>
                       )}

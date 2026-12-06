@@ -30,10 +30,25 @@ export function TeamInvitations({ orgId, admin, owner }: {
         op.run(load); }, [orgId, admin]);
     return <section className="operation-form"><h3>Bjud in till företaget</h3>{op.message && <p role="alert">{op.message}</p>}
  {admin && <><p>Inbjudan gäller i sju dagar och kan bara tas emot med den angivna, verifierade e-postadressen. Dela länken med personen.</p>
- <form onSubmit={e => { e.preventDefault(); const f = new FormData(e.currentTarget); setLink(''); op.run(async () => { const v = await accountApi('/v1/team/invitations', orgId, { email: f.get('email'), role: f.get('role') }); setLink(location.origin + '/join/#token=' + v.token); await load(); }); }}>
+ <form onSubmit={e => { e.preventDefault(); const f = new FormData(e.currentTarget); op.run(async () => { const v = await accountApi('/v1/team/invitations', orgId, { email: f.get('email'), role: f.get('role') }); setLink(location.origin + '/join/#token=' + v.token); await load(); }); }}>
  <label>E-post för inbjudan<input name="email" type="email" maxLength={254} required/></label><label>Inbjudans roll<select name="role"><option value="sender">Avsändare</option><option value="reader">Läsare</option>{owner && <option value="admin">Administratör</option>}</select></label><button className="primary" disabled={op.busy}>Skapa inbjudningslänk</button></form>
  {link && <label>Inbjudningslänk – visas bara nu<input readOnly value={link} onFocus={e => e.target.select()}/></label>}
- {items.map(i => <div className="list-row" key={i.id}><span className="grow">{i.email}<small>{i.accepted_at ? 'Accepterad' : i.revoked_at ? 'Återkallad' : new Date(i.expires_at) <= new Date() ? 'Utgången' : 'Väntar på svar'}</small></span>{!i.accepted_at && !i.revoked_at && <button className="secondary" disabled={op.busy} onClick={() => op.run(async () => { await accountApi('/v1/team/revoke', orgId, { id: i.id }); await load(); })}>Återkalla inbjudan</button>}</div>)}</>}
+ {items.map(i => {
+    const expiry = new Date(i.expires_at);
+    const expired = expiry <= new Date();
+    const status = i.accepted_at ? "Accepterad" : i.revoked_at ? "Återkallad" : expired ? "Utgången" : "Väntar på svar";
+    const role = { sender: "Avsändare", reader: "Läsare", admin: "Administratör" }[i.role as "sender" | "reader" | "admin"] ?? i.role;
+    return <div className="list-row" key={i.id}>
+      <span className="grow">{i.email}<small>{status}</small>
+        <small>{role} · Giltig till {expiry.toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" })} (svensk tid)</small>
+      </span>
+      {!i.accepted_at && !i.revoked_at && !expired &&
+        <button className="secondary" disabled={op.busy} onClick={() => op.run(async () => {
+          await accountApi("/v1/team/revoke", orgId, { id: i.id });
+          await load();
+        })}>Återkalla inbjudan</button>}
+    </div>;
+ })}</>}
  <button className="secondary" disabled={op.busy} onClick={() => { if (confirm('Vill du lämna företaget? Din åtkomst och dina API-nycklar för företaget avslutas.'))
         op.run(async () => { await accountApi('/v1/team/leave', orgId, {}); location.assign('/'); }); }}>Lämna företaget</button><p className="muted">Den sista ägaren måste först utse en annan ägare.</p></section>;
 }

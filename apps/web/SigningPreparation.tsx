@@ -316,6 +316,8 @@ export function DeliveryHistory({
   const [items, setItems] = useState<any[]>([]),
     [error, setError] = useState("");
   const version=useRef(0);
+  const refreshInFlight = useRef(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [busy,setBusy]=useState(false),[downloading,setDownloading]=useState(false),[loaded,setLoaded]=useState(false);
   async function load() {
     setBusy(true);setError("");const attempt=++version.current;
@@ -338,7 +340,20 @@ export function DeliveryHistory({
     <section className="operation-form">
       <h2>Leveranser och slutdokument</h2>
       {error && <p role="alert">{error}</p>}
-      <button className="secondary" disabled={busy} onClick={async()=>{await load();try{await onRefresh();}catch(e){setError(displayError(e));}}}>
+      <button className="secondary" disabled={busy || refreshing} onClick={async () => {
+        if (refreshInFlight.current) return;
+        refreshInFlight.current = true;
+        setRefreshing(true);
+        try {
+          const [, statusResult] = await Promise.allSettled([load(), onRefresh()]);
+          if (statusResult.status === "rejected") throw statusResult.reason;
+        } catch (error) {
+          setError(displayError(error));
+        } finally {
+          refreshInFlight.current = false;
+          setRefreshing(false);
+        }
+      }}>
         Uppdatera leveransstatus
       </button>
       {items.length === 0 ? (

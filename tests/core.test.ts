@@ -1,3 +1,4 @@
+import { pdfAttachment, signedDocumentName } from "../packages/signing/src/download-name.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { canonicalJson } from "../packages/crypto/src/canonical-json.ts";
@@ -170,4 +171,16 @@ test("Freja port refuses unverified signatures by default", async () => {
     new RejectingFrejaSignatureVerifier().verifyJws(),
     /not configured|NOT_CONFIGURED|verification/i,
   );
+});
+
+test("signed document filenames preserve names and distinguish duplicates", () => {
+  const documents = [
+    { id: "first", name: "Årsavtal.pdf" },
+    { id: "second", name: "Årsavtal.pdf" },
+    { id: "third", name: "Bilaga.pdf" },
+  ];
+  assert.equal(signedDocumentName("first", documents), "Årsavtal-signerat-first.pdf");
+  assert.equal(signedDocumentName("second", documents), "Årsavtal-signerat-second.pdf");
+  assert.equal(signedDocumentName("third", documents), "Bilaga-signerat.pdf");
+  assert.match(pdfAttachment(signedDocumentName("first", documents)), /filename\*=UTF-8''%C3%85rsavtal-signerat-first\.pdf$/);
 });

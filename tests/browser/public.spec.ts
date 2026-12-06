@@ -151,3 +151,34 @@ test('published package price refreshes alongside the general document price',as
 test('auth mode URLs survive refresh when switching between signup login and recovery',async({page})=>{
  await page.goto('/signup');await page.getByRole('button',{name:'Tillbaka till inloggning',exact:true}).click();await expect(page).toHaveURL(/\/login$/);await page.reload();await expect(page.getByRole('heading',{name:'Logga in',exact:true})).toBeVisible();await page.getByRole('button',{name:'Glömt lösenordet?',exact:true}).click();await expect(page).toHaveURL(/\/login\?mode=reset$/);await page.reload();await expect(page.getByRole('heading',{name:'Återställ lösenord',exact:true})).toBeVisible();await page.getByRole('button',{name:'Tillbaka till inloggning',exact:true}).click();await page.getByRole('button',{name:'Skapa konto',exact:true}).click();await expect(page).toHaveURL(/\/signup$/);await page.reload();await expect(page.getByRole('heading',{name:'Skapa konto',exact:true})).toBeVisible();
 });
+
+test("auth errors clear when switching to password recovery and back", async ({ page }) => {
+  await page.route("**/auth/v1/**", async route => {
+    const headers = {
+      "access-control-allow-origin": "*",
+      "access-control-allow-headers": "*",
+    };
+    if (route.request().method() === "OPTIONS") {
+      return route.fulfill({ status: 204, headers });
+    }
+    await route.fulfill({
+      status: 400,
+      headers,
+      json: { code: "invalid_credentials", message: "Invalid login credentials" },
+    });
+  });
+  await page.goto("/login");
+  await page.getByLabel("E-postadress", { exact: true }).fill("test@example.invalid");
+  await page.getByLabel("Lösenord", { exact: true }).fill("synthetic-test-password");
+  await page.getByRole("button", { name: "Logga in", exact: true }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+
+  await page.getByRole("button", { name: "Glömt lösenordet?" }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByLabel("E-postadress", { exact: true })).toHaveValue("test@example.invalid");
+  await page.getByRole("button", { name: "Skicka återställningslänk" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+
+  await page.getByRole("button", { name: "Tillbaka till inloggning" }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
