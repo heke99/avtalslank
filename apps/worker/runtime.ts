@@ -49,6 +49,8 @@ export class RuntimeState {
     dependencies: Dependencies = { database: false, scanner: false, pdf: false };
     constructor(readonly config: RuntimeConfig, readonly startedAt = Date.now()) { }
     get configured() { return this.config.missing.length === 0 && this.config.invalid.length === 0; }
+    get signingJobsReady() { return this.configured && !this.stopping && this.dependencies.database; }
+    get scanJobsReady() { return this.signingJobsReady && this.dependencies.scanner && this.dependencies.pdf; }
     begin() { if (this.stopping || this.processing)
         return false; this.processing = true; this.cycles++; return true; }
     finish(ok: boolean, now = Date.now()) { this.processing = false; if (ok) {
@@ -60,7 +62,7 @@ export class RuntimeState {
     } }
     ready(now = Date.now()) { return this.configured && !this.stopping && Object.values(this.dependencies).every(Boolean) && this.lastCheck !== null && now - this.lastCheck < this.config.staleMs && this.lastSuccess !== null && now - this.lastSuccess < this.config.staleMs && this.failures === 0; }
     delay(random = Math.random()) { return this.failures ? Math.floor(Math.min(60000, this.config.pollMs * 2 ** Math.min(this.failures, 6)) * (0.8 + Math.min(1, Math.max(0, random)) * 0.2)) : this.config.pollMs; }
-    summary(signingConfigured: boolean, now = Date.now()) { return { service: 'avtalslank-document-worker', configured: this.configured, healthy: this.ready(now), processing: this.processing, stopping: this.stopping, signingConfigured: signingConfigured && this.ready(now), missing: this.config.missing, invalid: this.config.invalid, dependencies: this.dependencies, lastSuccessfulCycleAt: this.lastSuccess === null ? null : new Date(this.lastSuccess).toISOString(), uptimeSeconds: Math.max(0, Math.floor((now - this.startedAt) / 1000)), failures: this.failures, cycles: this.cycles, completed: this.completed, failed: this.failed }; }
+    summary(signingConfigured: boolean, now = Date.now()) { return { service: 'avtalslank-document-worker', configured: this.configured, healthy: this.ready(now), processing: this.processing, stopping: this.stopping, signingConfigured: signingConfigured && this.signingJobsReady && this.lastSuccess !== null && now - this.lastSuccess < this.config.staleMs, missing: this.config.missing, invalid: this.config.invalid, dependencies: this.dependencies, lastSuccessfulCycleAt: this.lastSuccess === null ? null : new Date(this.lastSuccess).toISOString(), uptimeSeconds: Math.max(0, Math.floor((now - this.startedAt) / 1000)), failures: this.failures, cycles: this.cycles, completed: this.completed, failed: this.failed }; }
 }
 export async function checkDependencies(probes: {
     database: () => Promise<boolean>;
