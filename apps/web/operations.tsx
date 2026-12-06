@@ -459,15 +459,17 @@ export function WorkspaceOperations({
     return () => { active = false; };
   }, [admin, orgId, tab]);
   async function activity(more = false) {
+    const pageSize = 50;
     const last = more ? events.at(-1) : null;
     const data = await rpc<Activity[]>("al_activity", {
       p_org: orgId,
-      p_limit: 50,
+      p_limit: pageSize + 1,
       p_before_time: last?.created_at ?? null,
       p_before_id: last?.id ?? null,
     });
-    setEvents(more ? [...events, ...data] : data);
-    setActivityMore(data.length===50);
+    const page = data.slice(0, pageSize);
+    setEvents(more ? [...events, ...page] : page);
+    setActivityMore(data.length > pageSize);
     setActivityLoaded(true);
   }
   const tabs = [
