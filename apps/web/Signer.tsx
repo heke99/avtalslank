@@ -316,7 +316,7 @@ export default function Signer() {
                       className="signer-fields"
                     >
                       <label>Fullständigt namn *<input autoComplete="name" required maxLength={120} value={signedName} onChange={e=>setSignedName(e.target.value)}/></label>
-                      <label>Personnummer (ÅÅÅÅMMDDNNNN) *<input inputMode="numeric" required maxLength={13} value={personalNumber} onChange={e=>setPersonalNumber(e.target.value)}/></label>
+                      <label>Personnummer (ÅÅÅÅMMDDNNNN) *<input inputMode="numeric" required value={personalNumber} onChange={e=>setPersonalNumber(e.target.value)}/></label>
                       <p>Uppgifterna anges av dig och verifieras inte med e-legitimation. Namn och personnummer tas med i det signerade dokumentet och bevisarkivet. Tidpunkt och eventuell vidarebefordrad IP-adress registreras också.</p>
                       {data.fields.map((f) => (
                         <label key={f.id}>
