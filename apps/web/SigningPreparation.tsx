@@ -1,5 +1,5 @@
 import { evidencePackageName } from "../../packages/signing/src/download-name";
-import { PdfFieldPage, fieldOverlay, fieldPosition, type PageGeometry } from "./PdfFieldPage";
+import { createPdfPreviewCache, PdfFieldPage, fieldOverlay, fieldPosition, type PageGeometry } from "./PdfFieldPage";
 import {currentSession} from "./session";
 import {TemplateApply} from "./TemplateApply";
 import {copyField,validateEditorFields} from "../../packages/editor/src/index";
@@ -44,7 +44,7 @@ export function SigningPreparation({
   locked,
   documents,
   recipients,
-  onSaved,onDirty,
+  onSaved,onDirty,previewCache,
 }: {
   orgId: string;
   envelopeId: string;
@@ -53,6 +53,7 @@ export function SigningPreparation({
   documents: Doc[];
   recipients: Recipient[];
   onSaved: (e: any) => void;onDirty:(dirty:boolean)=>void;
+  previewCache: ReturnType<typeof createPdfPreviewCache>;
 }) {
   const [fields, setFields] = useState<Field[]>([]),
     [busy, setBusy] = useState(false),
@@ -70,9 +71,13 @@ export function SigningPreparation({
   const dirty=loaded&&JSON.stringify(fields)!==saved;
   useEffect(()=>{onDirty(dirty);},[dirty,onDirty]);
   useEffect(()=>{const leave=(ev:BeforeUnloadEvent)=>{if(dirty){ev.preventDefault();ev.returnValue="";}};window.addEventListener("beforeunload",leave);return()=>window.removeEventListener("beforeunload",leave);},[dirty]);
+  const [fieldLoadAttempt, setFieldLoadAttempt] = useState(0);
+  const [fieldLoadFailed, setFieldLoadFailed] = useState(false);
   useEffect(() => {
     let active = true;
     setLoaded(false);
+    setError("");
+    setFieldLoadFailed(false);
     envelopeApi(orgId, envelopeId, "prepare")
       .then((s) => {
         if (active) {
@@ -81,12 +86,12 @@ export function SigningPreparation({
         }
       })
       .catch((e) => {
-        if (active) setError(displayError(e));
+        if (active) { setError(displayError(e)); setFieldLoadFailed(true); }
       });
     return () => {
       active = false;
     };
-  }, [orgId, envelopeId]);
+  }, [orgId, envelopeId, fieldLoadAttempt]);
   const update = (id: string, values: Partial<Field>) =>
     setFields(current => current.map(f => f.id === id ? { ...f, ...values } : f));
   function addField() {
@@ -106,6 +111,7 @@ export function SigningPreparation({
       {error && (
         <div className="alert" role="alert">
           {error}
+          {fieldLoadFailed && <button type="button" className="secondary" onClick={() => setFieldLoadAttempt(current => current + 1)}>Hämta dokumentfält igen</button>}
         </div>
       )}
       {!locked&&<TemplateApply orgId={orgId} documents={documents} recipients={recipients} fields={fields} disabled={busy||!loaded} onApply={(v,name,version)=>{
@@ -167,7 +173,7 @@ export function SigningPreparation({
             update(activeField.id, fieldPosition(activeField, geometry, (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height));
           }}
         >
-          <PdfFieldPage key={previewDoc.id} path={previewDoc.storage_path} page={page} onRendered={setGeometry} />
+          <PdfFieldPage key={previewDoc.id} path={previewDoc.storage_path} page={page} onRendered={setGeometry} cache={previewCache} />
           {geometry && pageFields.map(f => (
             <button key={f.id} type="button" disabled={locked || busy} aria-pressed={selected === f.id}
               className={"placed-field" + (selected === f.id ? " selected" : "")}
