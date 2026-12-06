@@ -318,6 +318,10 @@ test("OpenAPI documents the current admin auth and unchanged review hash for com
   assert.match(spec.info.description, /authorized platform administrators/);
   assert.doesNotMatch(spec.info.description, /MFA-authenticated platform administrators/);
   assert.match(spec.info.description, /including for complimentary signing/);
+  const send = spec.paths["/v1/envelopes/{id}/send"].post;
+  const schema = send.requestBody.content["application/json"].schema;
+  assert.ok(schema.required.includes("priceHash"));
+  assert.equal(schema.properties.priceHash.type, "string");
   assert.ok(spec.paths["/v1/envelopes/{id}/draft"].post.responses["409"]);
 });
 
