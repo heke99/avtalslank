@@ -231,3 +231,17 @@ Två migreringar behövs före webben, API:t och workern. Minnesprovet för stor
 | AL-25, AL-26, AL-42 | Befintlig rättning verifierad för kopiering av mottagarens företagsuppgifter, avvisning av ogiltigt organisationsnummer och historisk sökning efter en senare profiländring. |
 
 Tillämpa de tre databasmigreringarna före uppdatering av webben och API:t.
+
+### Tolfte omgången
+
+| Fynd | Rättning och prov |
+| --- | --- |
+| 3DEC-12 | Ett planerat API-nyckelbyte behåller den befintliga nyckeln tills administratören bekräftar bytet. Lokal integration provar båda nycklarna, upprepad bekräftelse och senare spärr av den tidigare nyckeln. |
+| 3DEC-65 | Slutjobbet skriver arkivdelar stegvis till temporär fil och läser tillbaka dem med storleks- och hashkontroll före uppladdning. Ett lokalt prov med fem PDF-filer på sammanlagt cirka 48,6 MiB gick från 754 till 362 MiB i minnestopp med simulerad lagring och strömmad konsumtion. |
+| 3DEC-51, AL-20 | Återställningsformuläret visas för en verifierad återställningssession. Bekräftelselänken överlever omladdning i samma historikpost utan token i adressen. |
+| 3DEC-50, 3DEC-71 | API:t visar debiteringskonfiguration och effektiv API-rätt i separata fält. Om den senaste betalperioden återförs används den längsta kvarvarande giltiga perioden. PostgreSQL-provet kontrollerar även att åtkomsten upphör när samtliga perioder återförts. |
+| 3DEC-82 | Mallvyn grupperar PDF-formulär och återanvändbara fältmallar separat. Sökning och antal avser båda grupperna. |
+| AL-07, AL-08, AL-19, AL-21 | Befintlig rättning verifierad för aktuell betalstatus, utebliven tom pakettabell, återgång till väntande teaminbjudan och prioritering av aktiva inbjudningar vid 200-radersgränsen. |
+| AL-30, AL-31, AL-33, AL-35 | Befintlig rättning verifierad för tariffbyte till noll, paketspärr i admintalet, svensk månadsgräns för användning och köad synk vid arkivering. Leverantörssynk ligger kvar spärrad tills leverantören är konfigurerad. |
+
+Tillämpa de två databasmigreringarna före webb och Edge. Workern kan rullas ut från samma revision.
