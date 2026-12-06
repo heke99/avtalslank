@@ -329,3 +329,25 @@ Medlemskapskontrollen i checklistan har timeout, omförsök och en begränsad l�
 | 15. Mottagaren kan bara vänta vid långsam statusuppdatering | Manuell statusläsning finns vid väntan, pågående slutbehandling och ett osäkert beslut. |
 
 Kontrollerna i webben kompletterar tjänstens befintliga kontroll av signeringslänk, avtalsunderlag, samtycke, frist och beständig registrering. Ändringen berör enbart mottagarens webbgränssnitt.
+
+### Avtalsregister, leveranser och supportåtkomst
+
+| Fynd | Rättning |
+| --- | --- |
+| 1. En tom sökning presenteras som resultat för ett tomt citat | Registret visar en egen rubrik för den ofiltrerade listan. |
+| 2. Tangentbordsinskick kan överlappa med pågående sökning eller sidläsning | Båda använder samma omedelbara anropslås. |
+| 3. Ett överlappande resultat visas flera gånger | Senare sidor sammanförs på avtals-ID. |
+| 4. En felaktig eller upprepad sidmarkör kan ge en loop | Sidan kontrolleras innan föregående lista eller sidmarkör ersätts. |
+| 5. Saknat datum eller bolagsnamn ger trasig metadata i registret | Endast tillgängliga uppgifter visas, med svensk tidszon för avslut. |
+| 6. Leveransuppdatering och omköning kan starta samtidigt | Läsning och ändring använder ett gemensamt anropslås. |
+| 7. Ett fel i avtalsstatus kan skriva över felet för leveranshistoriken | De två statusläsningarna har egna felmeddelanden. |
+| 8. Ett bekräftat omförsök syns inte om omläsningen misslyckas | Bekräftelsen visas tillsammans med det separata läsfelet. |
+| 9. Gamla jobbrader kan erbjuda nya ändringar efter osäkert utfall eller fel vid uppdatering | Användaren hämtar aktuell status innan återställningsknapparna aktiveras igen. |
+| 10. En för kort eller lång avstämningsreferens ger ett generellt API-fel | Gränssnittet förklarar och kontrollerar gränsen på 3–160 tecken. |
+| 11. En sen hämtning av bevispaket kan starta efter att användaren lämnat avtalet | Hämtningen avbryts när avtalsvyn stängs. |
+| 12. Snabba inskick kan skapa dubbla supportåtkomster | Ändringar låses direkt och formuläret låses medan anropet pågår. |
+| 13. Blanksteg kan få en för kort ärendereferens att passera formuläret | Minimilängden kontrolleras efter trimning. |
+| 14. En utgången supportåtkomst kan ligga kvar som aktiv i ägarens öppna lista | Listan uppdateras vid fristen och återkontrolleras när fliken får fokus. |
+| 15. Avtalsstatus i supportärendet ligger kvar efter att panelen stängts | Panelen rensar statusen och bortser från ett svar som tillhör en tidigare öppning. |
+
+Ändringarna berör webben. Befintliga kontroller av arbetsyta, roll, avtal, jobbstatus och åtkomstfrist i API och databas ligger till grund för vad gränssnittet visar.
