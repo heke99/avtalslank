@@ -60,14 +60,20 @@ export interface ProviderCapability {
   reason: string | null;
 }
 // This is a capability report, never a substitute for server-side policy.
+export function documentProcessingFailed(document: { status: string; scan_report?: unknown }): boolean {
+  return document.status === "rejected" && document.scan_report === null;
+}
+
 export function signingReadiness(
-  documents: Array<{ status: string }>,
+  documents: Array<{ status: string; scan_report?: unknown }>,
   recipients: Array<{ method: SigningMethod }>,
   capabilities: ProviderCapability[],
 ): string[] {
   const issues: string[] = [];
   if (!documents.length) issues.push("Lägg till minst en PDF.");
-  if (documents.some((d) => d.status === "rejected"))
+  if (documents.some(documentProcessingFailed))
+    issues.push("Dokumentkontrollen misslyckades tekniskt. Försök med en ny uppladdning eller kontakta support.");
+  if (documents.some((d) => d.status === "rejected" && !documentProcessingFailed(d)))
     issues.push("En PDF underkändes. Byt ut den under Dokument.");
   if (documents.some((d) => d.status !== "ready" && d.status !== "rejected"))
     issues.push("Dokumentkontrollen måste bli klar före utskick.");

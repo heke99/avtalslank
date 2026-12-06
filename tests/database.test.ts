@@ -1374,6 +1374,10 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
             [oa, envelope.id],
           )
         ).data;
+        const secondRecipient = (await one(
+          "select public.al_add_recipient($1,$2,'Second Signer','second@example.invalid','email_approval',2) data",
+          [oa,envelope.id],
+        )).data;
         const identity = { actor: a, keyHash: null, organizationId: oa };
         const route = (operation: string, body?: any) =>
           connectedRoute(
@@ -1390,46 +1394,39 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
             identity,
             body ?? {},
           );
-        const pdf = await PDFDocument.create();
-        pdf.addPage([595, 842]);
-        const bytes = await pdf.save(),
-          documentId = crypto.randomUUID();
-        const uploaded: any = await connectedRoute(
-          new Request(
-            `https://api.test/v1/envelopes/${envelope.id}/documents?organizationId=${oa}&documentId=${documentId}&name=contract.pdf`,
-            {
-              method: "POST",
-              headers: { "content-type": "application/pdf" },
-              body: new Uint8Array(bytes),
-            },
-          ),
-          `/v1/envelopes/${envelope.id}/documents`,
-          client,
-          identity,
-          {},
-        );
-        assert.equal(uploaded.data.status, "pending_scan");
-        // Synthetic scanner verdict: scanner process itself is an independently unverified runtime dependency.
+        const documentId = crypto.randomUUID();
+        const appendixId = crypto.randomUUID();
+        const documentBytes = new Map<string, Uint8Array>();
         await db.exec("reset role");
-        await db.query(
-          "update al_private.jobs set status='completed' where document_id<>$1",
-          [documentId],
-        );
-        await service();
-        const scan = (await client.rpc("al_claim_document_job")).data;
-        assert.equal(scan.document.id, documentId);
-        const scanResult = await client.rpc("al_finish_document_job", {
-          p_id: scan.id,
-          p_lease: scan.leaseToken,
-          p_report: {
-            sha256: await sha256Hex(bytes),
-            byteSize: bytes.length,
-            malware: "CLEAN",
-            pdf: "PASS",
-            pageCount: 1,
-          },
-        });
-        if (scanResult.error) throw scanResult.error;
+        await db.exec("update al_private.jobs set status='completed' where status='pending'");
+        for (const [id,name,pageSize] of [
+          [documentId,'contract.pdf',[595,842]],
+          [appendixId,'appendix.pdf',[842,595]],
+        ] as const) {
+          const pdf = await PDFDocument.create();
+          pdf.addPage([...pageSize]);
+          const bytes = await pdf.save();
+          documentBytes.set(id,bytes);
+          const uploaded: any = await connectedRoute(
+            new Request(
+              `https://api.test/v1/envelopes/${envelope.id}/documents?organizationId=${oa}&documentId=${id}&name=${name}`,
+              {method:'POST',headers:{'content-type':'application/pdf'},body:new Uint8Array(bytes)},
+            ),
+            `/v1/envelopes/${envelope.id}/documents`,
+            client,
+            identity,
+            {},
+          );
+          assert.equal(uploaded.data.status,"pending_scan");
+          const scan = (await client.rpc("al_claim_document_job")).data;
+          assert.equal(scan.document.id,id);
+          // The worker receives a synthetic scanner verdict in this integration test.
+          const result = await client.rpc("al_finish_document_job",{
+            p_id:scan.id,p_lease:scan.leaseToken,
+            p_report:{sha256:await sha256Hex(bytes),byteSize:bytes.length,malware:"CLEAN",pdf:"PASS",pageCount:1},
+          });
+          if(result.error)throw result.error;
+        }
         const fid = crypto.randomUUID();
         await route("fields", {
           generation: 1,
@@ -1454,39 +1451,38 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
           p_payload: { ready: true, keyFingerprint: await sha256Hex(secret) },
         });
         await db.exec('reset role');await db.query("insert into al_private.document_tariffs(organization_id,version,document_ore,included_signers,extra_signer_ore) values($1,2,1000,1,250)",[oa]);
-        const quote=(await client.rpc('al_document_quote',{p_actor:a,p_key_hash:null,p_org:oa,p_envelope:envelope.id})).data;
+        const quote = (await route("quote") as any).data;
+        assert.deepEqual(quote.review.recipients.map((r: any) => r.email),["signer@example.invalid","second@example.invalid"]);
+        assert.equal(quote.review.documents.length,2);
+        assert.equal(quote.totalOre,2500);
         await assert.rejects(route('send',{generation:2,priceHash:'stale'}),/PRICE_CHANGED/);
         const started: any = await route("send", { generation: 2,priceHash:quote.hash });
         assert.equal(started.data.status, "sent");
+        assert.deepEqual(await route("send",{generation:2,priceHash:quote.hash}),started);
         await db.exec("reset role");
         await db.query(
           "update al_private.signing_outbox set status='cancelled' where envelope_id<>$1 or kind='webhook'",
           [envelope.id],
         );
         await service();
-        const invitation = (
-          await client.rpc("al_signing_worker", { p_action: "claim" })
-        ).data;
-        assert.equal(invitation.job.kind, "invitation");
-        await processSigningJob(client, config, invitation, {
-          fetch: async (_input: any, init: any) => {
-            const mail = JSON.parse(init.body);
-            assert.deepEqual(mail.to, ["signer@example.invalid"]);
-            assert.equal(
-              init.headers["idempotency-key"],
-              invitation.job.effect_key,
-            );
-            sentToken = new URL(
-              mail.text.match(/https:\/\/[^\s]+/)[0],
-            ).hash.slice("#token=".length);
-            return new Response(
-              JSON.stringify({ id: "synthetic-provider-id" }),
-              { status: 200 },
-            );
-          },
-          postWebhook: async () => 204,
-        } as any);
-        assert.equal(sentToken.length, 64);
+        const invitationTokens = new Map<string,string>();
+        for (let count = 0; count < 2; count++) {
+          const invitation = (await client.rpc("al_signing_worker",{p_action:"claim"})).data;
+          assert.equal(invitation.job.kind,"invitation");
+          await processSigningJob(client,config,invitation,{
+            fetch:async (_input: any,init: any) => {
+              const mail = JSON.parse(init.body);
+              assert.equal(init.headers["idempotency-key"],invitation.job.effect_key);
+              const token = new URL(mail.text.match(/https:\/\/[^\s]+/)[0]).hash.slice("#token=".length);
+              assert.equal(token.length,64);
+              invitationTokens.set(mail.to[0],token);
+              return new Response(JSON.stringify({id:`synthetic-provider-${count}`}),{status:200});
+            },
+            postWebhook:async()=>204,
+          } as any);
+        }
+        assert.equal(invitationTokens.size,2);
+        sentToken=invitationTokens.get("signer@example.invalid")!;
         const signer = (action: string, body: any = {}) =>
           publicSigning(
             new Request("https://api.test/v1/signer/" + action, {
@@ -1500,14 +1496,12 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         const view: any = await signer("view");
         assert.equal(view.data.recipient.id, recipient.id);
         assert.ok(!JSON.stringify(view).includes("storage_path"));
-        const file = await signer("document", { documentId });
-        assert.ok(file instanceof Response);
-        assert.equal(
-          await sha256Hex(
-            new Uint8Array(await (file as Response).arrayBuffer()),
-          ),
-          await sha256Hex(bytes),
-        );
+        assert.equal(view.data.documents.length,2);
+        for (const [id,bytes] of documentBytes) {
+          const file=await signer("document",{documentId:id});
+          assert.ok(file instanceof Response);
+          assert.equal(await sha256Hex(new Uint8Array(await file.arrayBuffer())),await sha256Hex(bytes));
+        }
         const decision = {
           intent: "approve",
           documentSetHash: view.data.snapshotHash,
@@ -1518,18 +1512,24 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         };
         await assert.rejects(()=>signer("decide",{decision:{...decision,identity:{name:"X",personalNumber:"199001010018"}}}),/INVALID_SIGNER_IDENTITY/);
         const approved: any = await signer("decide", { decision });
-        assert.equal(approved.data.envelopeStatus, "finalizing");
-        let finalize = (
-          await client.rpc("al_signing_worker", { p_action: "claim" })
-        ).data;
-        if (finalize.job.kind === "webhook") {
-          await processSigningJob(client, config, finalize, {
-            fetch: globalThis.fetch,
-            postWebhook: async () => 204,
+        assert.equal(approved.data.envelopeStatus,"in_progress");
+        const firstToken=sentToken;
+        sentToken=invitationTokens.get("second@example.invalid")!;
+        const secondView: any=await signer("view");
+        assert.equal(secondView.data.recipient.id,secondRecipient.id);
+        assert.equal(secondView.data.documents.length,2);
+        const secondApproval: any=await signer("decide",{decision:{
+          ...decision,values:{},identity:{name:"Second Signer",personalNumber:"199001010025"},
+        }});
+        assert.equal(secondApproval.data.envelopeStatus,"finalizing");
+        sentToken=firstToken;
+        let finalize = (await client.rpc("al_signing_worker",{p_action:"claim"})).data;
+        for (let count = 0; count < 2 && finalize.job.kind === "webhook"; count++) {
+          await processSigningJob(client,config,finalize,{
+            fetch:globalThis.fetch,
+            postWebhook:async()=>204,
           });
-          finalize = (
-            await client.rpc("al_signing_worker", { p_action: "claim" })
-          ).data;
+          finalize = (await client.rpc("al_signing_worker",{p_action:"claim"})).data;
         }
         assert.equal(finalize.job.kind, "finalize");
         await processSigningJob(client, config, finalize);
@@ -1553,11 +1553,11 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
           2,
         );
         await db.exec("reset role");
-        const originalEvidence=(await one("select signer_evidence as ev from al_private.signing_links where envelope_id=$1",[envelope.id])).ev;
+        const originalEvidence=(await one("select signer_evidence as ev from al_private.signing_links where envelope_id=$1 and recipient_id=$2",[envelope.id,recipient.id])).ev;
         assert.equal(originalEvidence.personalNumber,"199001010017");assert.match(originalEvidence.signingHash,/^[a-f0-9]{64}$/);
         await service();const replay=await signer("decide",{decision});assert.equal((replay as any).data.status,"signed");
-        await db.exec("reset role");assert.deepEqual((await one("select signer_evidence as ev from al_private.signing_links where envelope_id=$1",[envelope.id])).ev,originalEvidence);
-        const completion=(await one("select count(*)::int n from al_private.signing_outbox where envelope_id=$1 and kind='completion'",[envelope.id])).n;assert.equal(completion,1);
+        await db.exec("reset role");assert.deepEqual((await one("select signer_evidence as ev from al_private.signing_links where envelope_id=$1 and recipient_id=$2",[envelope.id,recipient.id])).ev,originalEvidence);
+        const completion=(await one("select count(*)::int n from al_private.signing_outbox where envelope_id=$1 and kind='completion'",[envelope.id])).n;assert.equal(completion,2);
         await db.query("update al_private.signing_outbox set status='cancelled' where status='pending' and (envelope_id<>$1 or kind<>'completion')",[envelope.id]);await service();
         const mailJob=(await client.rpc("al_signing_worker",{p_action:"claim"})).data;assert.equal(mailJob.job.kind,"completion");
         await processSigningJob(client,config,mailJob,{fetch:async(_url:any,init:any)=>{const m=JSON.parse(init.body);assert.match(m.subject,/signerade avtal/);assert.ok(!JSON.stringify(m).includes("199001010017"));return new Response(JSON.stringify({id:"synthetic-completion-reference"}),{status:200});},postWebhook:async()=>204} as any);
@@ -1587,14 +1587,17 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
               [envelope.id],
             )
           ).n,
-          1,
+          2,
         );
         assert.equal(
           await sha256Hex(
             objects.get(`al-documents/${oa}/${envelope.id}/${documentId}.pdf`)!,
           ),
-          await sha256Hex(bytes),
+          await sha256Hex(documentBytes.get(documentId)!),
         );
+        const appendix=await signer("final",{documentId:appendixId});
+        assert.ok(appendix instanceof Response);
+        assert.equal((await PDFDocument.load(await appendix.arrayBuffer())).getPageCount(),2);
       } finally {
         (globalThis as any).Deno = oldDeno;
       }
@@ -2038,6 +2041,19 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     await assert.rejects(db.query('select public.al_admin_complimentary_signing($1,false,$2)',[oa,'User cannot revoke assigned access']),/PLATFORM_ADMIN_REQUIRED/);
     await service();const free=(await one('select public.al_document_quote($1,null,$2,$3) data',[b,oa,e.id])).data;
     assert.equal(free.complimentary,true);assert.equal(free.totalOre,0);
+    await db.exec('reset role');
+    await db.query("update public.al_recipients set email='updated-review@example.invalid' where id=$1",[payload.snapshot.recipients[0].id]);
+    await service();
+    payload.snapshot=await flow(e.id,'read');
+    payload.priceHash=free.hash;
+    await assert.rejects(db.query("select public.al_flow_command($1,null,$2,$3,'send',$4)",[b,oa,e.id,payload]),/PRICE_CHANGED/);
+    const refreshed=(await one('select public.al_document_quote($1,null,$2,$3) data',[b,oa,e.id])).data;
+    assert.equal(refreshed.totalOre,0);
+    assert.notEqual(refreshed.hash,free.hash);
+    await db.exec('reset role');
+    for(const table of ['signing_cases','signing_outbox','document_charges']){
+      assert.equal((await one(`select count(*)::int n from al_private.${table} where envelope_id=$1`,[e.id])).n,0);
+    }
     await admin();
     assert.equal((await one('select public.al_admin_complimentary_signing($1,false,$2) data',[oa,'Revoke free signing for test company'])).data,false);
     await service();assert.equal((await one('select public.al_document_quote($1,null,$2,$3) data',[a,oa,e.id])).data.complimentary,true);
@@ -2045,6 +2061,33 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     await db.exec('reset role');
     await db.query("update public.al_memberships set role='admin',active=false where organization_id=$1 and user_id=$2",[oa,b]);
 
+  });
+  await t.test('operational status requires an enabled method and a fresh worker with the matching key', async () => {
+    await db.exec('reset role');
+    const before = await one("select * from al_private.signing_worker where id='main'");
+    const method = await one("select enabled from al_private.capabilities where method='email_approval'");
+    const fingerprint = 'e'.repeat(64);
+    async function status(key: string | null) {
+      await service();
+      return (await one('select public.al_operational_status($1,null,$2,$3) data',[a,oa,key])).data;
+    }
+    try {
+      await db.query("update al_private.capabilities set enabled=true where method='email_approval'");
+      await db.query("update al_private.signing_worker set ready=true,heartbeat_at=now(),key_fingerprint=$1 where id='main'",[fingerprint]);
+      assert.equal((await status(fingerprint)).signingConfigured,true);
+      assert.equal((await status('f'.repeat(64))).signingConfigured,false);
+      assert.equal((await status(null)).signingConfigured,false);
+      await db.exec('reset role');
+      await db.exec("update al_private.signing_worker set heartbeat_at=now()-interval '3 minutes' where id='main'");
+      assert.equal((await status(fingerprint)).signingConfigured,false);
+      await db.exec('reset role');
+      await db.exec("update al_private.signing_worker set heartbeat_at=now() where id='main'; update al_private.capabilities set enabled=false where method='email_approval'");
+      assert.equal((await status(fingerprint)).signingConfigured,false);
+    } finally {
+      await db.exec('reset role');
+      await db.query("update al_private.signing_worker set ready=$1,heartbeat_at=$2,key_fingerprint=$3 where id='main'",[before.ready,before.heartbeat_at,before.key_fingerprint]);
+      await db.query("update al_private.capabilities set enabled=$1 where method='email_approval'",[method.enabled]);
+    }
   });
   await t.test('PDF templates bind a private existing source and reject foreign organization access',async()=>{
     const path=oa+'/templates/'+crypto.randomUUID()+'.pdf';

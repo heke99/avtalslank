@@ -62,6 +62,11 @@ test("ported webhook verifier rejects tampering, expiry and private literals", a
   );
 });
 test("method policies block unverified signers and validate recipients", () => {
+  const failedScan = signingReadiness([{status:"rejected",scan_report:null}],[],[]);
+  const checkedScan = signingReadiness([{status:"rejected",scan_report:{pdf:"FAIL"}}],[],[]);
+  assert.match(failedScan[0],/misslyckades tekniskt/);
+  assert.match(checkedScan[0],/underkändes/);
+
   assert.ok(
     signingReadiness([{ status: "ready" }], [{ method: "freja" }], []).some(
       (i) => i.includes("Freja"),

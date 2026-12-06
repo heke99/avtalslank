@@ -56,6 +56,7 @@ import {
   methodLabels,
   statusLabels,
   signingReadiness,
+  documentProcessingFailed,
   safePdfFilename,
   isPdf,
   validateFields,
@@ -104,6 +105,7 @@ type Document = {
   id: string;
   name: string;
   status: string;
+  scan_report?: unknown;
   storage_path: string;
   sha256: string;
   byte_size: number;
@@ -1304,7 +1306,7 @@ function EnvelopeDetail({
                     {d.status === "ready"
                       ? "Kontrollerat"
                       : d.status === "rejected"
-                        ? "Dokumentet kunde inte godkännas"
+                        ? documentProcessingFailed(d) ? "Tekniskt fel vid dokumentkontroll" : "Dokumentet kunde inte godkännas"
                         : "Väntar på dokumentkontroll"}
                   </small>
                 </span>

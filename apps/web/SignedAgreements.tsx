@@ -7,8 +7,36 @@ type PriceReviewProps={orgId:string;envelopeId:string;generation:number;document
 export function PriceReview(props:PriceReviewProps){
  return <VersionPriceReview key={[props.orgId,props.envelopeId,props.generation,...props.documentIds,'recipients',...props.recipientIds].join(':')} {...props}/>;
 }
+type ReviewSummary = {
+  title: string;
+  message: string;
+  sequential: boolean;
+  expiresDays: number;
+  documents: { id: string; name: string }[];
+  recipients: { id: string; name: string; email: string; method: string }[];
+  fields: { id: string; label: string; documentId: string; recipientId: string; page: number; required: boolean }[];
+};
+function ReviewedAgreement({ review }: { review: ReviewSummary }) {
+  return <section aria-label="Utskicksunderlag">
+    <h3>Utskicksunderlag</h3>
+    <p>{review.title} · Giltigt i {review.expiresDays} dagar efter utskick</p>
+    {review.message && <p>{review.message}</p>}
+    <h4>Dokument</h4>
+    <ul>{review.documents.map(doc => <li key={doc.id}>{doc.name}
+      {review.fields.some(field => field.documentId === doc.id) && <ul>
+        {review.fields.filter(field => field.documentId === doc.id).map(field =>
+          <li key={field.id}>{field.label} · Sida {field.page + 1} · {review.recipients.find(recipient => recipient.id === field.recipientId)?.name}
+            {field.required && ' · Obligatoriskt'}</li>)}
+      </ul>}
+    </li>)}</ul>
+    <h4>Mottagare{review.sequential && ' i signeringsordning'}</h4>
+    <ol>{review.recipients.map(recipient => <li key={recipient.id}>
+      {recipient.name} · {recipient.email} · {recipient.method === 'email_approval' ? 'Godkännande via e-post' : recipient.method}
+    </li>)}</ol>
+  </section>;
+}
 function VersionPriceReview({orgId,envelopeId,generation,documentIds,recipientIds,onAccept,autoLoad}:PriceReviewProps){
- const [quote,setQuote]=useState<{hash:string;documents:number;signers:number;unitOre:number;totalOre:number;complimentary?:boolean}|null>(null);
+ const [quote,setQuote]=useState<{hash:string;documents:number;signers:number;unitOre:number;totalOre:number;complimentary?:boolean;review?:ReviewSummary}|null>(null);
  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
  const request=React.useRef(0);
  async function load(){
@@ -31,12 +59,16 @@ function VersionPriceReview({orgId,envelopeId,generation,documentIds,recipientId
    if(autoLoad)void load();
    return ()=>{request.current++;};
  },[autoLoad]);
- if(quote?.complimentary)return <p>Signering ingår utan kostnad.</p>;
+ if(quote?.complimentary)return <div>
+  {quote.review && <ReviewedAgreement review={quote.review} />}
+  <p>Signering ingår utan kostnad.</p>
+  <button type="button" className="secondary" disabled={busy||!autoLoad} onClick={()=>void load()}>Uppdatera utskicksunderlaget</button>
+ </div>;
  return <section className="panel detail-panel">
   <h3>Kostnad för signering</h3>
   {error&&<p role="alert">{error}</p>}
   <button type="button" className="secondary" disabled={busy||!autoLoad} onClick={()=>void load()}>Hämta aktuellt signeringspris</button>
-  {quote&&<><p>{quote.documents} PDF · {quote.signers} signerare · {(quote.unitOre/100).toFixed(2)} kr per PDF. Totalt {(quote.totalOre/100).toFixed(2)} kr exkl. moms.</p>
+  {quote&&<>{quote.review && <ReviewedAgreement review={quote.review} />}<p>{quote.documents} PDF · {quote.signers} signerare · {(quote.unitOre/100).toFixed(2)} kr per PDF. Totalt {(quote.totalOre/100).toFixed(2)} kr exkl. moms.</p>
   <p>Kostnaden registreras först när alla har signerat och dokumentet är färdigställt.</p>
   <label><input type="checkbox" key={quote.hash} onChange={e=>onAccept(e.target.checked?quote.hash:'')}/>Jag godkänner priset för detta utskick</label></>}
  </section>;

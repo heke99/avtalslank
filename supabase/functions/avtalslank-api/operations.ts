@@ -35,8 +35,14 @@ export async function operationsRoute(req: Request, path: string, db: SupabaseCl
         return { data: await rpc(db, 'al_team_command', { ...context, p_action: action, p_payload: action === 'revoke' ? { id: id(body.id) } : {} }) };
     }
     if (path === '/v1/status' && req.method === 'GET') {
-        const data = await rpc(db, 'al_operational_status', { p_actor: identity.actor, p_key_hash: identity.keyHash, p_org: identity.keyHash ? null : id(identity.organizationId) });
-        return { data: { ...data, signingConfigured: Boolean(Deno.env.get('SIGNING_LINK_SECRET')) } };
+        const secret = Deno.env.get('SIGNING_LINK_SECRET') ?? '';
+        const data = await rpc(db, 'al_operational_status', {
+            p_actor: identity.actor,
+            p_key_hash: identity.keyHash,
+            p_org: identity.keyHash ? null : id(identity.organizationId),
+            p_key_fingerprint: secret.length >= 64 ? await sha256Hex(secret) : null,
+        });
+        return { data };
     }
     const reminder = path.match(/^\/v1\/envelopes\/([a-f0-9-]+)\/remind$/i);
     if (reminder && req.method === 'POST')

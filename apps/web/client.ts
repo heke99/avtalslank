@@ -47,7 +47,7 @@ export const friendlyError = (message: string) =>
     PLATFORM_ADMIN_REQUIRED: "Du saknar plattformsbehörighet.",
     REASON_REQUIRED: "Ange en anledning med minst tio tecken.",
     DOCUMENT_TARIFF_REQUIRED: "Dokumentpris saknas för arbetsytan. Kontakta administratören.",
-    PRICE_CHANGED: "Priset eller antalet dokument/signerare har ändrats. Hämta och godkänn det aktuella priset igen.",
+    PRICE_CHANGED: "Avtalsunderlaget eller priset har ändrats. Granska avtalet och hämta ett aktuellt signeringspris.",
     INVALID_PRICE: "Kontrollera pris, paketnamn, modell och villkor. Priser får inte vara negativa.",
     INVALID_PAYMENT: "Kontrollera betalreferens och slutdatum.",
     EMAIL_VERIFICATION_REQUIRED: "Verifiera din e-postadress för att fortsätta.",

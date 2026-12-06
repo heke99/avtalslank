@@ -70,3 +70,17 @@ Next activation action: provision dedicated server variables using docs/SIGNING_
 ## Runtime status superseded — 2026-11-16
 
 Railway worker and private ClamAV are now deployed in staging/Amsterdam. Worker /live healthcheck passed, and actual private scanner/EICAR and PDF probes passed. The worker's own database server key is still missing, so business readiness and signing remain disabled. See [railway-runtime.md](railway-runtime.md) for exact deployments,100-test/38-browser CI evidence and remaining credential/provider work. Earlier statements above that no Railway source/deployment exists are historical.
+
+## Genomförandeplan 6 december 2026
+
+Utgångspunkt är `424c340ec55a11a243848571494474140962e187`, verifierad mot GitHubs `main`. GitHub visade inga öppna PR:er när arbetet startade. Baslinjens `npm run verify` gav 122 godkända prov. Det ordinarie Chromium-provet gav 69 av 69 vid första körningen, och det riktade upprepningsprovet återskapade sparracet i ett av tre försök. Testet väntar nu på användarens sparbesked innan det läser sparresultatet.
+
+| Etapp | Kod och verifiering | Status |
+| --- | --- | --- |
+| 0 | Åtgärdsregistret 3 december, byggplanen 3 december och Engineering Startkit 3.1.0 länkades från genomförandeplanen. Källfilerna saknades i arbetsytan. Repot innehåller Engineering Standard 3.0.0 och historiskt underlag för AL-serien. | Källkoppling och fältvis täckning för 3DEC-01–84, UI-01–88 och AL-01–46 är blockerad till dess uppdragsägaren gör de tre källfilerna tillgängliga. Inget käll-ID markeras stängt. |
+| 1 | `/v1/status` och utskick använder samma SQL-kontroll av aktuell workerheartbeat och matchande signeringsnyckel. Status kräver även aktiverad e-postmetod. UI använder befintlig skanningsrapport för att särskilja tekniskt slutligt skanningsfel från en avvisad PDF. | Riktade prov i lokal PGlite med approller. Återstart av dokumentjobb och full driftberedskap återstår att verifiera. |
+| 2 | Befintlig `priceHash` innehåller nu avtalets innehåll och giltighetstid för alla priser. Utskick jämför den faktiskt frysta versionen innan skrivningen committas. Serverns granskningsunderlag visas i webben. Gamla pågående granskningar behöver hämtas på nytt vid aktivering. | Lokal integration verifierar 0 kr med ändrad mottagare och inga bestående utskickseffekter, prissatt tvådokumentavtal och idempotent upprepning efter commit. Separata samtidiga databasanslutningar och skrivavsikt för övriga utkastkommandon återstår. |
+| 3–4 | Befintligt integrationsprov utökat från ett dokument och en mottagare till två dokument och två mottagare. Provet kör ordinarie sammanlänkade HTTP-hanterare, riktig PostgreSQL-motor i PGlite, signerarlänkar, jobbkedja, två slut-PDF:er och verifierat bevisarkiv. | Skanningsbesked, fillagring och e-postleverantör är syntetiska i provet. Kontroll från mall i samma resa, extern leverans, stor fil och komplett webbläsarresa mot riktig testmiljö återstår. |
+| 5–7 | Chromium använder nätverksdubblar. Separata providerprov och fullständig registeravstämning krävs för en samlad leverans. | Öppet. |
+
+Railway rapporterade att produktionsmiljöns `document-worker` och `clamav` var online och saknade pågående driftsändringar. Driftstatusen avser befintlig kod. Migrationerna ska tillämpas före uppdaterad Edge-funktion när en aktivering godkänts. De bevarar äldre sparade prisunderlag och den tidigare SQL-signaturen för statusprovet. För ett tidigare utskick fortsätter befintlig fryst offert att returneras.

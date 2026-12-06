@@ -204,7 +204,10 @@ test("review saves a typed recipient and skips confirmation for free signing", a
  await workspace(page);
  await page.route('**/rest/v1/rpc/al_capabilities',r=>r.fulfill({json:[{method:'email_approval',enabled:true}]}));
  await page.route('**/rest/v1/al_documents*',r=>r.fulfill({json:[{id:'doc',status:'ready',page_count:1,name:'test.pdf'}]}));
- await page.route('**/v1/envelopes/**/quote*',r=>r.fulfill({json:{data:{hash:'free',complimentary:true,totalOre:0}}}));
+ await page.route('**/v1/envelopes/**/quote*',r=>r.fulfill({json:{data:{hash:'free',complimentary:true,totalOre:0,review:{
+  title:'Direkt till granskning',message:'Granskat servermeddelande',sequential:false,expiresDays:14,
+  documents:[{id:'doc',name:'test.pdf'}],recipients:[{id:'signer',name:'Testmottagare',email:'signer@example.invalid',method:'email_approval'}],fields:[],
+ }}}}));
  await page.reload();
  await page.getByRole('button',{name:'Nytt avtal',exact:true}).click();
  await page.getByLabel('Avtalets namn').fill('Direkt till granskning');
@@ -215,6 +218,10 @@ test("review saves a typed recipient and skips confirmation for free signing", a
  await page.getByRole('button',{name:'Gå till granskning'}).click();
  await expect(page.getByText('signer@example.invalid',{exact:true})).toBeVisible();
  await expect(page.getByText('Signering ingår utan kostnad.')).toBeVisible();
+ const review=page.getByRole('region',{name:'Utskicksunderlag'});
+ await expect(review.getByText('Granskat servermeddelande')).toBeVisible();
+ await expect(review.getByText(/signer@example\.invalid/)).toBeVisible();
+ await expect(review.getByText('test.pdf')).toBeVisible();
  await expect(page.getByRole('button',{name:'Skicka för signering',exact:true})).toBeEnabled();
  await expect(page.getByLabel('Jag godkänner priset för detta utskick')).toHaveCount(0);
 });
@@ -823,7 +830,9 @@ test('template application requires role mapping, preserves changes until saved 
  await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:'.verification/template-application.png',fullPage:true,animations:'disabled'});await page.setViewportSize({width:390,height:844});await expect.poll(()=>page.locator('.sidebar').evaluate(el=>el.getBoundingClientRect().right)).toBeLessThanOrEqual(0);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:'.verification/template-application-mobile.png',fullPage:true,animations:'disabled'});
 });
 test('selected canvas field supports keyboard placement and copies with new ID while preserving the first field',async({page})=>{
- const state=await editorWorkspace(page);await page.getByLabel('Fältmall att använda').selectOption(editorTemplate.id);await page.getByLabel('Mallens måldokument').selectOption(editorDocId);await page.getByLabel('Mottagare för Kund').selectOption(editorRecipientId);await page.getByRole('button',{name:'Lägg in mallens fält'}).click();await page.getByRole('button',{name:'Kopiera dokumentfält',exact:true}).click();await page.getByLabel('Dokument att förhandsvisa',{exact:false}).selectOption(editorDocId);const select=page.getByLabel('Fält att placera');await expect(select.locator('option')).toHaveCount(3);const second=await select.locator('option').nth(2).getAttribute('value');await select.selectOption(second!);await expect(page.getByLabel('PDF-sida 1',{exact:true})).toBeVisible();await page.getByRole('group',{name:'Positionsyta för valt fält'}).press('ArrowRight');await page.getByRole('button',{name:'Spara dokumentfält',exact:true}).click();expect(state.saved()).toHaveLength(2);expect(state.saved()[0].x).toBe(0.1);expect(state.saved()[1].x).toBe(0.13);expect(state.saved()[0].id).not.toBe(state.saved()[1].id);
+ const state=await editorWorkspace(page);await page.getByLabel('Fältmall att använda').selectOption(editorTemplate.id);await page.getByLabel('Mallens måldokument').selectOption(editorDocId);await page.getByLabel('Mottagare för Kund').selectOption(editorRecipientId);await page.getByRole('button',{name:'Lägg in mallens fält'}).click();await page.getByRole('button',{name:'Kopiera dokumentfält',exact:true}).click();await page.getByLabel('Dokument att förhandsvisa',{exact:false}).selectOption(editorDocId);const select=page.getByLabel('Fält att placera');await expect(select.locator('option')).toHaveCount(3);const second=await select.locator('option').nth(2).getAttribute('value');await select.selectOption(second!);await expect(page.getByLabel('PDF-sida 1',{exact:true})).toBeVisible();await page.getByRole('group',{name:'Positionsyta för valt fält'}).press('ArrowRight');await page.getByRole('button',{name:'Spara dokumentfält',exact:true}).click();
+ await expect(page.getByRole('status').filter({hasText:'Dokumentfälten är sparade.'})).toBeVisible();
+ expect(state.saved()).toHaveLength(2);expect(state.saved()[0].x).toBe(0.1);expect(state.saved()[1].x).toBe(0.13);expect(state.saved()[0].id).not.toBe(state.saved()[1].id);
 });
 test('draft validity is editable, bounded and sent through the versioned draft command',async({page})=>{
  await workspace(page);await page.getByRole('button',{name:'Nytt avtal',exact:true}).click();await page.getByLabel('Avtalets namn').fill('Giltighetsavtal');await page.getByRole('button',{name:'Skapa avtal'}).click();await page.getByRole('button',{name:/Uppgifter/}).click();await page.getByLabel('Giltighetstid efter utskick (dagar)').fill('91');await page.getByRole('button',{name:'Spara och granska'}).click();await expect(page.getByLabel('Giltighetstid efter utskick (dagar)')).toBeVisible();let days:number|undefined;page.on('request',r=>{if(r.url().endsWith('/al_save_draft'))days=r.postDataJSON().p_expires_days;});await page.getByLabel('Giltighetstid efter utskick (dagar)').fill('30');await page.getByRole('button',{name:'Spara och granska'}).click();await expect(page.getByText('30 dagar',{exact:true})).toBeVisible();expect(days).toBe(30);
