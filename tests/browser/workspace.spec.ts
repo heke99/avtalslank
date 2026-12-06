@@ -574,6 +574,34 @@ test("recipient retries an uncertain decline as the same decline", async ({ page
   expect(decisions[1]).toEqual(decisions[0]);
 });
 
+test("recipient refreshes status after a decision already made in another tab", async ({ page }) => {
+  const decisions: unknown[] = [];
+  await page.route("**/functions/v1/avtalslank-api/v1/signer/**", async route => {
+    const headers = {
+      "access-control-allow-origin": "*",
+      "access-control-allow-headers": "content-type",
+    };
+    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    if (new URL(route.request().url()).pathname.endsWith("/decide")) {
+      decisions.push(route.request().postDataJSON().decision);
+      return route.fulfill({ status: 409, headers, json: { error: { code: "LINK_ALREADY_USED" } } });
+    }
+    return route.fulfill({ headers, json: { data: {
+      title: "Testavtal", status: decisions.length ? "completed" : "sent", snapshotHash: "a".repeat(64), expiresAt: "2099-01-01T00:00:00Z",
+      recipient: { name: "Testperson", status: decisions.length ? "signed" : "pending" }, documents: [], fields: [],
+    } } });
+  });
+
+  await page.goto("/s/#token=" + "f".repeat(64));
+  await page.getByRole("button", { name: "Neka avtalet", exact: true }).click();
+  await page.getByLabel("Orsak (valfritt)").fill("Exempelorsak");
+  await page.getByRole("button", { name: "Bekräfta att jag nekar avtalet" }).click();
+  await expect(page.getByRole("heading", { name: "Ditt godkännande är registrerat.", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Hämta bevisarkiv", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Godkänn avtal", exact: true })).toHaveCount(0);
+  expect(decisions).toHaveLength(1);
+});
+
 test("recipient cannot approve before predecessor; link errors do not reveal agreement", async ({
   page,
 }) => {
