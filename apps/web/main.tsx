@@ -1,4 +1,4 @@
-import {PdfTemplateEditor,type PdfTemplate} from "./PdfTemplateEditor";
+import {PdfTemplateEditor,type PdfTemplate,type CreatePdfDraft} from "./PdfTemplateEditor";
 import {bounded} from "./session";
 import {SignedAgreementSearch,PriceReview,RecipientCompany} from "./SignedAgreements";
 import {MyCommercial} from "./CommercialAdmin";
@@ -696,8 +696,8 @@ function App() {
                         <label className="search">
                         <Search size={17} />
                         <input
-                          aria-label="Sök avtal"
-                          placeholder="Sök avtal…"
+                          aria-label="Sök på avtalstitel"
+                          placeholder="Sök på avtalstitel…"
                           value={query}
                           onChange={(e) => setQuery(e.target.value)}
                         />
@@ -800,15 +800,24 @@ function App() {
                   templates={templates}
                   orgId={orgId}
                   reload={reload}
-                  createFromPdf={async (title,pdf)=>{
-                    const requestedScope=scope.current;
-                    const envelope=await rpc<Envelope>("al_save_draft",{p_org:orgId,p_title:title});
-                    try { await uploadAgreementPdf(pdf,orgId,envelope.id); }
-                    catch(e){if(scope.current===requestedScope)notify(e);}
-                    if(scope.current!==requestedScope)return;
-                    setEnvelopes(current=>[envelope,...current.filter(item=>item.id!==envelope.id)]);
-                    setView("agreements");
-                    setSelected(envelope);
+                  onPdfSaved={saved => setTemplates(current => [saved, ...current.filter(item => item.id !== saved.id)])}
+                  createFromPdf={async (title, pdf, onDraftCreated, isActive) => {
+                    const requestedScope = scope.current;
+                    const envelope = await rpc<Envelope>("al_save_draft", { p_org: orgId, p_title: title });
+                    if (scope.current !== requestedScope) return;
+                    setEnvelopes(current => [envelope, ...current.filter(item => item.id !== envelope.id)]);
+                    let registration: AgreementPdfRegistration | undefined;
+                    async function finishUpload() {
+                      if (scope.current !== requestedScope || !isActive()) return;
+                      if (registration) await rpc<Document>("al_register_document", registration);
+                      else await uploadAgreementPdf(pdf, orgId, envelope.id, () => {}, pending => { registration = pending; });
+                      if (scope.current !== requestedScope || !isActive()) return;
+                      setView("agreements");
+                      setSelected(envelope);
+                    }
+                    if (!isActive()) return;
+                    onDraftCreated(finishUpload);
+                    await finishUpload();
                   }}
                 />
               )}
@@ -824,6 +833,7 @@ function App() {
                   orgId={orgId}
                   action={action}
                   busy={busy}
+                  agreementTitles={new Map(envelopes.filter(item => item.organization_id === orgId).map(item => [item.id, item.title]))}
                   onOrganizationSaved={saved => setOrgs(current => current.map(item => item.id === saved.id ? { ...item, ...saved } : item))}
                 />
               )}
@@ -1296,8 +1306,11 @@ function EnvelopeDetail({
   function goStep(next:number){if(next===step)return;if(fieldsDirty&&!confirm("Dokumentfälten är inte sparade. Lämna steget och kasta ändringarna?"))return;setFieldsDirty(false);setStep(next);}
   const recipientForm=useRef<HTMLFormElement>(null);
   const advanceAfterRecipient=useRef<number|null>(null);
-  const detailRequest=useRef(0);
-  const [detailsLoaded,setDetailsLoaded]=useState(false);
+  const documentRequest = useRef(0);
+  const recipientRequest = useRef(0);
+  const [documentLoad, setDocumentLoad] = useState<{ error: string }>();
+  const [recipientLoad, setRecipientLoad] = useState<{ error: string }>();
+  const detailsLoaded = documentLoad?.error === "" && recipientLoad?.error === "";
   function continueFromRecipients(next:number){
     if(busy)return;
     const form=recipientForm.current;
@@ -1328,21 +1341,32 @@ function EnvelopeDetail({
   const dirty=e.status==='draft'&&(title!==e.title||message!==e.message||sequential!==e.sequential||expiresDays!==e.expires_days||fieldsDirty);
   useEffect(()=>{onDirty(dirty);return()=>onDirty(false);},[dirty,onDirty]);
   useEffect(()=>{const leave=(event:BeforeUnloadEvent)=>{if(dirty){event.preventDefault();event.returnValue='';}};const save=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'&&draftForm.current){event.preventDefault();if(!busy)draftForm.current.requestSubmit();}};window.addEventListener('beforeunload',leave);window.addEventListener('keydown',save);return()=>{window.removeEventListener('beforeunload',leave);window.removeEventListener('keydown',save);};},[dirty,busy]);
+  async function loadDocuments() {
+    const request = ++documentRequest.current;
+    try {
+      const result = await bounded(supabase.from("al_documents").select("*").eq("envelope_id", e.id));
+      if (request !== documentRequest.current) return;
+      if (result.error) throw result.error;
+      setDocuments(result.data ?? []);
+      setDocumentLoad({ error: "" });
+    } catch (error) {
+      if (request === documentRequest.current) setDocumentLoad({ error: displayError(error) });
+    }
+  }
+  async function loadRecipients() {
+    const request = ++recipientRequest.current;
+    try {
+      const result = await bounded(supabase.from("al_recipients").select("*").eq("envelope_id", e.id).order("position"));
+      if (request !== recipientRequest.current) return;
+      if (result.error) throw result.error;
+      setRecipients(result.data ?? []);
+      setRecipientLoad({ error: "" });
+    } catch (error) {
+      if (request === recipientRequest.current) setRecipientLoad({ error: displayError(error) });
+    }
+  }
   async function load() {
-    const request=++detailRequest.current;
-    const [a, b] = await bounded(Promise.all([
-      supabase.from("al_documents").select("*").eq("envelope_id", e.id),
-      supabase
-        .from("al_recipients")
-        .select("*")
-        .eq("envelope_id", e.id)
-        .order("position"),
-    ]));
-    if (request!==detailRequest.current) return;
-    if (a.error || b.error) throw a.error || b.error;
-    setDocuments(a.data ?? []);
-    setRecipients(b.data ?? []);
-    setDetailsLoaded(true);
+    await Promise.all([loadDocuments(), loadRecipients()]);
   }
   const eventRequest = useRef(0);
   async function loadEvents() {
@@ -1367,7 +1391,7 @@ function EnvelopeDetail({
   useEffect(() => {
     void action(load);
     void loadEvents();
-    return () => {eventRequest.current++;};
+    return () => {eventRequest.current++; documentRequest.current++; recipientRequest.current++;};
   }, [e.id]);
   const locked = e.status !== "draft";
   const scanning=documents.some(d=>d.status==="pending_scan"||d.status==="scanning");
@@ -1377,7 +1401,7 @@ function EnvelopeDetail({
     const timer=window.setInterval(async()=>{
       if(document.hidden||refreshing)return;
       refreshing=true;
-      try{await load();}catch{}finally{refreshing=false;}
+      try { await loadDocuments(); } finally { refreshing = false; }
     },2500);
     return ()=>window.clearInterval(timer);
   },[scanning,busy,locked,e.id]);
@@ -1424,6 +1448,11 @@ function EnvelopeDetail({
         {step === 0 && (
           <>
             <h2>Lägg till ditt dokument</h2>
+            {!documentLoad && <p role="status">Läser in dokument…</p>}
+            {documentLoad?.error && <div role="alert" className="alert">
+              Dokumenten kunde inte läsas in. {documentLoad.error}
+              <button type="button" className="secondary" disabled={busy} onClick={() => action(loadDocuments)}>Hämta dokument igen</button>
+            </div>}
             <p className="muted">
               PDF, högst 10 MB. Originalet sparas separat och kontrolleras före
               utskick.
@@ -1525,6 +1554,11 @@ function EnvelopeDetail({
         {step === 1 && (
           <>
             <h2 ref={recipientHeading} tabIndex={-1}>Vem ska signera – och hur?</h2>
+            {!recipientLoad && <p role="status">Läser in mottagare…</p>}
+            {recipientLoad?.error && <div role="alert" className="alert">
+              Mottagarna kunde inte läsas in. {recipientLoad.error}
+              <button type="button" className="secondary" disabled={busy} onClick={() => action(loadRecipients)}>Hämta mottagare igen</button>
+            </div>}
             <p className="muted">
               Välj metod för varje mottagare. Metoden låses när avtalet skickas.
             </p>
@@ -1555,17 +1589,16 @@ function EnvelopeDetail({
               <ContactPicker
                 orgId={orgId}
                 action={action}
-                onPick={async (c, method) => {
-                  await rpc("al_add_recipient", {
-                    p_org: orgId,
-                    p_envelope: e.id,
-                    p_name: c.name,
-                    p_email: c.email,
-                    p_method: method,
-                    p_position: recipients.length + 1,
-                  });
-                  setPriceHash("");
-                  await reloadAfterEdit();
+                onPick={contact => {
+                  const form = recipientForm.current;
+                  if (!form) return;
+                  const name = form.elements.namedItem("name");
+                  const email = form.elements.namedItem("email");
+                  if (name instanceof HTMLInputElement && email instanceof HTMLInputElement) {
+                    name.value = contact.name;
+                    email.value = contact.email;
+                    name.focus();
+                  }
                 }}
               />
             )}
@@ -1648,7 +1681,7 @@ function EnvelopeDetail({
             {fieldsDirty&&<p role="status">Spara dokumentfälten innan du går vidare till granskning.</p>}
             <form ref={draftForm}
               onSubmit={(ev) => {
-                ev.preventDefault();if(fieldsDirty)return;
+                ev.preventDefault();if (fieldsDirty || busy || locked) return;
                 action(async () => {
                   const v = await rpc<Envelope>("al_save_draft", {
                     p_org: orgId,
@@ -1673,7 +1706,7 @@ function EnvelopeDetail({
                   required
                   minLength={2}
                   maxLength={160}
-                  disabled={locked}
+                  disabled={locked || busy}
                 />
               </label>
               <label>
@@ -1682,17 +1715,17 @@ function EnvelopeDetail({
                   value={message}
                   onChange={(ev) => setMessage(ev.target.value)}
                   maxLength={2000}
-                  disabled={locked}
+                  disabled={locked || busy}
                 />
               </label>
-              <label>Giltighetstid efter utskick (dagar)<input aria-label="Giltighetstid efter utskick (dagar)" type="number" min={1} max={90} step={1} value={expiresDays} disabled={locked} required onChange={ev=>setExpiresDays(Number(ev.target.value))}/></label>
+              <label>Giltighetstid efter utskick (dagar)<input aria-label="Giltighetstid efter utskick (dagar)" type="number" min={1} max={90} step={1} value={expiresDays} disabled={locked || busy} required onChange={ev=>setExpiresDays(Number(ev.target.value))}/></label>
               <p className="muted">1–90 dagar. Tiden börjar räknas när avtalet skickas.</p>
               <label className="checkbox">
                 <input
                   type="checkbox"
                   checked={sequential}
                   onChange={(ev) => setSequential(ev.target.checked)}
-                  disabled={locked}
+                  disabled={locked || busy}
                 />
                 Signera i angiven turordning
               </label>
@@ -1799,7 +1832,7 @@ function EnvelopeDetail({
           </>
         )}
       </section>
-      <DeliveryHistory orgId={orgId} envelopeId={e.id} status={e.status} onRefresh={async () => {
+      <DeliveryHistory orgId={orgId} envelopeId={e.id} title={e.title} status={e.status} onRefresh={async () => {
         const result = await bounded(supabase.from("al_envelopes").select("*")
           .eq("organization_id", orgId).eq("id", e.id).single());
         if (result.error) throw result.error;
@@ -1833,12 +1866,14 @@ function Templates({
   templates,
   orgId,
   reload,
+  onPdfSaved,
   createFromPdf,
 }: {
   templates: Template[];
   orgId: string;
   reload: () => Promise<void>;
-  createFromPdf: (title:string,pdf:File)=>Promise<void>;
+  onPdfSaved: (template: PdfTemplate) => void;
+  createFromPdf: CreatePdfDraft;
 }) {
   const [editing, setEditing] = useState<Template | null>(null),
     [name, setName] = useState(""),
@@ -1864,7 +1899,7 @@ function Templates({
     <button type="button" className="back-button" onClick={()=>setPdfEditor(undefined)}>Tillbaka till mallar</button>
     <h2>{pdfEditor.useTemplate?"Fyll i PDF-mallen":pdfEditor.template?"Redigera PDF-mall":"Ny PDF-mall"}</h2>
     <PdfTemplateEditor orgId={orgId} template={pdfEditor.template} useTemplate={pdfEditor.useTemplate}
-      onCreate={createFromPdf} onSaved={async()=>{await reload();setPdfEditor(undefined);}}/>
+      onCreate={createFromPdf} onSaved={saved=>{onPdfSaved(saved);setPdfEditor(undefined);}}/>
   </section>;
   const shown=templateList(templates,query,sort);
   const templateDirty=name!==(editing?.name??"")||JSON.stringify(fields)!==JSON.stringify(editing?.fields??[]);
