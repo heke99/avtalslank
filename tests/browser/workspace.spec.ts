@@ -2211,7 +2211,7 @@ test("late initial webhook list cannot replace the list loaded after save", asyn
     }
     return route.fulfill({ json: [{ id: "latest", url: "https://receiver.example.invalid/new", active: true }] });
   });
-  await page.route("**/v1/webhooks", route => route.fulfill({ json: { data: { id: "latest" } } }));
+  await page.route("**/v1/webhooks", route => route.fulfill({ json: { data: { id: "latest", secret:"c".repeat(64) } } }));
   await page.getByRole("button", { name: "API & integration" }).click();
   await expect.poll(() => reads).toBe(1);
   await page.getByLabel("Mottagaradress (HTTPS)").fill("https://receiver.example.invalid/new");
@@ -2968,7 +2968,7 @@ test("webhook creation keeps its receipt when reloading the list fails",async({p
     :route.fulfill({json:[]}));
   await page.route("**/v1/webhooks",route=>{
     saved=true;
-    return route.fulfill({json:{data:{secret:"test-one-time-secret"}}});
+    return route.fulfill({json:{data:{id:"saved-hook",secret:"test-one-time-secret"}}});
   });
   await page.getByRole("button",{name:"API & integration",exact:true}).click();
   const input=page.getByLabel("Mottagaradress (HTTPS)");
@@ -3787,4 +3787,72 @@ test("PDF template field chooser switches to the selected field page", async ({p
   await page.getByLabel("Välj placerat mallfält").selectOption("second-page-field");
   await expect(page.getByLabel("Mallens PDF-sida")).toHaveValue("1");
   await expect(page.getByLabel("Fältnamn",{exact:true})).toHaveValue("Fält på andra sidan");
+});
+
+test("webhook creation validates HTTPS and blocks rapid repeat submissions", async ({page}) => {
+  await workspace(page);
+  let writes = 0;
+  let committed = false;
+  await page.route("**/rest/v1/al_webhook_endpoints?**", route => route.fulfill({json:committed
+    ? [{id:"created",url:"https://receiver.example.invalid/new",active:true}] : []}));
+  await page.route("**/v1/webhooks",route => {
+    writes++;
+    committed = true;
+    return route.fulfill({json:{data:{id:"created",secret:"d".repeat(64)}}});
+  });
+  await page.getByRole("button",{name:"API & integration"}).click();
+  const url = page.getByLabel("Mottagaradress (HTTPS)");
+  const submit = page.getByRole("button",{name:"Lägg till webhook"});
+  await url.fill("http://receiver.example.invalid/new");
+  await submit.click();
+  await expect(page.getByRole("alert")).toContainText("Ange en HTTPS-adress");
+  expect(writes).toBe(0);
+  await url.fill("https://receiver.example.invalid/new");
+  await submit.evaluate((button: HTMLButtonElement) => {
+    button.form!.requestSubmit();
+    button.form!.requestSubmit();
+  });
+  await expect(page.getByText("d".repeat(64),{exact:true})).toBeVisible();
+  await expect(submit).toBeDisabled();
+  expect(writes).toBe(1);
+});
+
+test("uncertain webhook receipt requires a list reload before another creation", async ({page}) => {
+  await workspace(page);
+  let reads = 0;
+  let writes = 0;
+  await page.route("**/rest/v1/al_webhook_endpoints?**", route => {
+    reads++;
+    return route.fulfill({json:[]});
+  });
+  await page.route("**/v1/webhooks",route => {
+    writes++;
+    return route.fulfill({json:{data:{id:"created"}}});
+  });
+  await page.getByRole("button",{name:"API & integration"}).click();
+  await expect(page.getByText("Inga webhooks har skapats.",{exact:true})).toBeVisible();
+  await page.getByLabel("Mottagaradress (HTTPS)").fill("https://receiver.example.invalid/new");
+  const submit = page.getByRole("button",{name:"Lägg till webhook"});
+  await submit.click();
+  await expect(page.getByText("Ändringens resultat är osäkert.",{exact:false})).toBeVisible();
+  await expect(submit).toBeDisabled();
+  await page.getByRole("button",{name:"Hämta webhooklista igen"}).click();
+  await expect(submit).toBeEnabled();
+  expect(reads).toBe(2);
+  expect(writes).toBe(1);
+});
+
+test("operational status retains only the last confirmed figures when refresh data is invalid", async ({page}) => {
+  await workspace(page);
+  let invalid = false;
+  await page.route("**/v1/status?**",route => route.fulfill({json:{data:invalid
+    ? {workerFresh:false,signingConfigured:false,deliveries:null}
+    : {workerFresh:true,signingConfigured:true,deliveries:{pending:3}}}}));
+  await page.getByRole("button",{name:"Inställningar",exact:true}).click();
+  await expect(page.getByText("I kö: 3",{exact:true})).toBeVisible();
+  invalid = true;
+  await page.getByRole("button",{name:"Uppdatera driftstatus"}).click();
+  await expect(page.getByText("Driftstatus kunde inte hämtas.",{exact:false})).toBeVisible();
+  await expect(page.getByText("Senast bekräftade driftstatus",{exact:true})).toBeVisible();
+  await expect(page.getByText("I kö: 3",{exact:true})).toBeVisible();
 });

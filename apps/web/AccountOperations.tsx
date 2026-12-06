@@ -285,11 +285,50 @@ export function AccountSecurity() {
   </section>;
 }
 
-export function OperationalStatus({ orgId }: {
-    orgId: string;
-}) { const op = useOperation(); const [status, setStatus] = useState<any>(null); async function load() { setStatus(await accountApi('/v1/status', orgId)); } useEffect(() => { op.run(load); }, [orgId]); return <section className="panel detail-panel full-grid"><h2>Driftstatus</h2>{op.error && <p role="alert">{op.error}</p>}{status && <><p>Dokumenthantering: {status.workerFresh ? 'Tjänsten svarar' : 'Kontakta support'}</p><p>Signeringsutskick: {status.signingConfigured ? 'Se leveranshistoriken' : 'Kontakta support'}</p><h3>Företagets leveransjobb</h3>{Object.entries(status.deliveries).map(([k, n]) => <p key={k}>{k}: {String(n)}</p>)}<p className="muted">Följ varje avtals status och leveranshistorik för att se resultatet.</p></>}<button className="secondary" disabled={op.busy} onClick={() => op.run(load)}>Uppdatera driftstatus</button></section>; }
-export function RemindRecipient({ orgId, envelopeId, recipientId }: {
-    orgId: string;
-    envelopeId: string;
-    recipientId: string;
-}) { const op = useOperation(); return <span><button className="secondary" disabled={op.busy} onClick={() => op.run(async () => { await accountApi('/v1/envelopes/' + envelopeId + '/remind', orgId, { recipientId }); op.setMessage('Påminnelsen ligger i utskickskön.'); })}>Skicka påminnelse</button>{op.message && <small role="status">{op.message}</small>}{op.error && <small role="alert">{op.error}</small>}</span>; }
+type OperationalSnapshot = {workerFresh: boolean; signingConfigured: boolean; deliveries: Record<string,number>};
+const jobLabels: Record<string,string> = {
+  pending:"I kö", running:"Bearbetas", completed:"Klart", accepted:"Mottaget", failed:"Misslyckat",
+  reconcile:"Behöver avstämmas", cancelled:"Avbrutet",
+};
+
+export function OperationalStatus({orgId}: {orgId: string}) {
+  const op = useOperation();
+  const [status,setStatus] = useState<OperationalSnapshot | null>(null);
+  async function load() {
+    const next = await accountApi("/v1/status",orgId);
+    if (typeof next?.workerFresh !== "boolean" || typeof next.signingConfigured !== "boolean"
+      || !next.deliveries || typeof next.deliveries !== "object" || Array.isArray(next.deliveries)
+      || Object.values(next.deliveries).some(value => typeof value !== "number" || !Number.isSafeInteger(value) || value < 0))
+      throw Error("INVALID_RESPONSE");
+    setStatus(next);
+  }
+  useEffect(() => {void op.run(load);}, [orgId]);
+  return <section className="panel detail-panel full-grid">
+    <h2>Driftstatus</h2>
+    {op.busy && <p aria-live="polite">Hämtar driftstatus…</p>}
+    {op.error && <p role="alert">Driftstatus kunde inte hämtas. {op.error}</p>}
+    {status && <>
+      {(op.error || op.busy) && <p>Senast bekräftade driftstatus</p>}
+      <p>Dokumenthantering: {status.workerFresh ? "Tjänsten svarar" : "Kontakta support"}</p>
+      <p>Signeringsutskick: {status.signingConfigured ? "Se leveranshistoriken" : "Kontakta support"}</p>
+      <h3>Företagets leveransjobb</h3>
+      {Object.keys(status.deliveries).length === 0 && <p>Inga leveransjobb finns registrerade.</p>}
+      {Object.entries(status.deliveries).map(([key,count]) => <p key={key}>{jobLabels[key] ?? key}: {count}</p>)}
+      <p className="muted">Följ varje avtals status och leveranshistorik för att se resultatet.</p>
+    </>}
+    <button className="secondary" disabled={op.busy} onClick={() => void op.run(load)}>Uppdatera driftstatus</button>
+  </section>;
+}
+
+export function RemindRecipient({orgId,envelopeId,recipientId}: {orgId: string; envelopeId: string; recipientId: string}) {
+  const op = useOperation();
+  return <span>
+    <button className="secondary" disabled={op.busy} onClick={() => void op.run(async () => {
+      const result = await accountApi("/v1/envelopes/" + envelopeId + "/remind",orgId,{recipientId});
+      if (result?.queued !== true) throw Error("INVALID_RESPONSE");
+      op.setMessage("Påminnelsen ligger i utskickskön.");
+    })}>Skicka påminnelse</button>
+    {op.message && <small role="status">{op.message}</small>}
+    {op.error && <small role="alert">{op.error}</small>}
+  </span>;
+}
