@@ -1527,6 +1527,21 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
             "/v1/signer/" + action,
             client,
           );
+        await db.exec("reset role");
+        const originalName = (await one("select name from public.al_organizations where id=$1", [oa])).name;
+        await db.query("update public.al_organizations set name='Nytt företagsnamn' where id=$1", [oa]);
+        await service();
+        const frozenSender: any = await signer("view");
+        assert.equal(frozenSender.data.senderName, originalName);
+        await db.exec("reset role");
+        await db.query("update public.al_organizations set name=$2 where id=$1", [oa, originalName]);
+        await actor(a);
+        const followup = (await one("select public.al_agreement_followup($1,$2) data", [oa, envelope.id])).data;
+        assert.equal(Date.parse(followup.expiresAt), Date.parse(frozenSender.data.expiresAt));
+        assert.equal(followup.declined, null);
+        await actor(b);
+        await assert.rejects(db.query("select public.al_agreement_followup($1,$2)", [oa, envelope.id]), /ACCESS_DENIED/);
+        await service();
         const view: any = await signer("view");
         assert.equal(view.data.recipient.id, recipient.id);
         assert.ok(!JSON.stringify(view).includes("storage_path"));
@@ -1708,6 +1723,12 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         ])
       ).data;
       assert.equal(response.envelopeStatus, "declined");
+      await actor(a);
+      const followup = (await one("select public.al_agreement_followup($1,$2) data", [oa, declined.e.id])).data;
+      assert.equal(followup.declined.reason, "Incorrect agreement");
+      assert.ok(followup.declined.recipientName);
+      await service();
+
       await assert.rejects(
         db.query("select public.al_signer_command($1,'decide',$2)", [
           declined.hash,
@@ -2185,6 +2206,15 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
       assert.ok(cleanup.some((item:any)=>item.path===orphanFinal));
       assert.ok(!cleanup.some((item:any)=>[registered.storage_path,published.path].includes(item.path)));
     }finally{await db.exec("rollback");}
+  });
+  await t.test("team labels are limited to an authorized administrator's organization", async () => {
+    await actor(a);
+    const isolated = (await one("select public.al_create_organization('Avgränsat team',null) id")).id;
+    const labels = (await one("select public.al_team_member_labels($1) data", [isolated])).data;
+    assert.equal(labels[a], "a@example.invalid");
+    assert.equal(labels[b], undefined);
+    await actor(b);
+    await assert.rejects(db.query("select public.al_team_member_labels($1)", [isolated]), /ACCESS_DENIED/);
   });
   await db.close();
 });
