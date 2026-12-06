@@ -389,6 +389,10 @@ export function DeliveryHistory({
                 webhook: "Webhook",
                 completion: "Slutmejl",
               }[i.kind as "invitation"] ?? i.kind}
+              {i.recipient_name && <small>Mottagare: {i.recipient_name}</small>}
+              {i.provider_reference && <small>Leveransreferens: {i.provider_reference}</small>}
+              {i.retry_at && <small>Nästa försök: {new Date(i.retry_at).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" })} (svensk tid)</small>}
+
             </span>
             <span>
               {{
