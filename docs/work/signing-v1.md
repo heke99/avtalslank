@@ -98,3 +98,9 @@ Arbetet från PR #5 omfattar granskningsbundna utskick och återförsök, gemens
 Kodrevision `033c7f3` klarade 123 lokala verifieringsprov och två riktade Chromium-prov för dokumentregistrering och skanningsomstart. Tidigare revision `12efadc` klarade 70 Chromium-prov och GitHub Actions. Länken till PR #5 samlar revisionshistorik och CI-resultat.
 
 Originalregistret med de 218 fynden, byggplanen från 3 december och Engineering Startkit 3.1.0 saknades i arbetsytan. Avstämning per fynd-ID och verifiering av verklig extern leverans återstår. För att aktivera de nya databasfunktionerna tillämpas tilläggsmigrationerna före Edge-uppdateringen. Överföringen av Git-historiken till main är en separat åtgärd från den aktiveringen.
+
+### Fortsatt rättning efter PR #5
+
+UI-16, UI-17, UI-80 och UI-81 följs upp i mottagarvyn. Dokumentets namn följer med förhandsvisning och originalnedladdning. Inläsning och fel visas på dokumentraden, och godkännandedelen visar vilka dokument som återstår. En tidigare öppnad fil behåller sitt eget namn om nästa fil inte kan hämtas.
+
+Lokal verifiering: 123 tester, typkontroller och produktionsbygge. Det riktade Chromium-provet kör det publika mottagarflödet med ett simulerat filfel, ett lyckat nytt försök och godkännande. Avstämning av återstående fynd och externa prov fortsätter separat.
