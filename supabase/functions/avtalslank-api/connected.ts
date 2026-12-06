@@ -1,3 +1,4 @@
+import { pdfAttachment, signedDocumentName } from "../../../packages/signing/src/download-name.ts";
 import {finalPdf,type SigningField} from "../../../packages/signing/src/index.ts";
 import {signingDecisionFits} from "../../../packages/signing/src/decision.ts";
 import { normalizePersonalNumber, forwardedNetwork } from "../../../packages/signing/src/identity.ts";
@@ -122,7 +123,7 @@ export async function publicSigning(
     return new Response(bytes, {
       headers: {
         "Content-Type": action === "evidence" ? "application/zip" : "application/pdf",
-        "Content-Disposition": action === 'evidence' ? 'attachment; filename="bevisarkiv.zip"' : 'inline; filename="document.pdf"',
+        "Content-Disposition": action === 'evidence' ? 'attachment; filename="bevisarkiv.zip"' : action === "final" ? pdfAttachment(data.filename ?? signedDocumentName(String(payload.documentId), [])) : 'inline; filename="document.pdf"',
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
       },
@@ -285,7 +286,7 @@ export async function connectedRoute(
         "Content-Disposition":
           documentId === "evidence"
             ? 'attachment; filename="evidence.zip"'
-            : 'attachment; filename="signed-document.pdf"',
+            : pdfAttachment(file.filename ?? signedDocumentName(documentId, [])),
         "Cache-Control": "no-store",
       },
     });
