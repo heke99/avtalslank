@@ -1287,3 +1287,157 @@ test("signed agreement opened late cannot interrupt navigation", async ({ page }
   await expect(page.getByRole("heading", { name: "Mallar", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: title })).toHaveCount(0);
 });
+
+test("agreement overview distinguishes loading from empty while templates fail independently", async ({ page }) => {
+  await workspace(page);
+  let requested = false;
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/rest/v1/al_templates?**", route => route.fulfill({ status: 400, json: { message: "Template read failed" } }));
+  await page.route("**/rest/v1/al_envelopes?**", async route => {
+    requested = true;
+    await wait;
+    return route.fulfill({ json: [{
+      id: editorEnvelopeId, organization_id: org, title: "Långsamt avtal", status: "draft",
+      generation: 1, updated_at: "2026-11-15T23:30:00Z",
+    }] });
+  });
+  await page.reload();
+  await expect.poll(() => requested).toBe(true);
+  await expect(page.getByText("Läser in avtal…")).toBeVisible();
+  await expect(page.getByText("Inga avtal ännu")).toHaveCount(0);
+  release();
+  await expect(page.getByRole("button", { name: "Öppna Långsamt avtal" })).toBeVisible();
+  await page.getByRole("button", { name: "Mallar", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Mallarna kunde inte läsas in");
+});
+
+test("agreement timeline recovers from a read failure and refreshes after cancellation", async ({ page }) => {
+  await workspace(page, [{
+    id: editorEnvelopeId, organization_id: org, title: "Historikavtal", status: "sent",
+    generation: 1, expires_days: 14, updated_at: "2026-11-15T23:30:00Z",
+  }]);
+  let broken = true;
+  let cancelled = false;
+  await page.route("**/rest/v1/al_events?**", route => broken
+    ? route.fulfill({ status: 400, json: { message: "Read failed" } })
+    : route.fulfill({ json: cancelled
+      ? [{ id: "cancelled", kind: "envelope.cancelled", created_at: "2026-11-16T08:00:00Z" }]
+      : [] }));
+  await page.route("**/functions/v1/avtalslank-api/v1/envelopes/**/cancel*", route => {
+    cancelled = true;
+    return route.fulfill({ json: { data: { status: "cancelled" } } });
+  });
+  await page.getByRole("button", { name: "Öppna Historikavtal" }).click();
+  const timeline = page.locator(".timeline");
+  await expect(timeline.getByRole("alert")).toContainText("Händelserna kunde inte läsas in");
+  await expect(timeline.getByText("Inga händelser ännu.")).toHaveCount(0);
+  broken = false;
+  await timeline.getByRole("button", { name: "Försök igen" }).click();
+  await expect(timeline.getByText("Inga händelser ännu.")).toBeVisible();
+  await page.getByRole("button", { name: /Granska.*skicka/i }).click();
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", { name: "Återkalla utskick" }).click();
+  await expect(timeline.getByText("Avtal avbrutet")).toBeVisible();
+});
+
+test("template dialog focuses name, reports save errors and confirms removal", async ({ page }) => {
+  await workspace(page, [], [], [editorTemplate]);
+  await page.route("**/rest/v1/rpc/al_save_template", route => route.fulfill({
+    status: 400, json: { message: "VERSION_CONFLICT" },
+  }));
+  let deletes = 0;
+  await page.route("**/rest/v1/rpc/al_delete_template", route => {
+    deletes++;
+    return route.fulfill({ json: null });
+  });
+  await page.getByRole("button", { name: "Mallar", exact: true }).click();
+  const row = page.locator(".template-row").first();
+  await row.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Mallnamn")).toBeFocused();
+  await dialog.getByLabel("Mallnamn").fill("Namn under redigering");
+  await dialog.getByRole("button", { name: "Spara fältmall", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(dialog.getByLabel("Mallnamn")).toHaveValue("Namn under redigering");
+  page.once("dialog", d => d.dismiss());
+  await dialog.getByRole("button", { name: "Ta bort fältmall" }).click();
+  expect(deletes).toBe(0);
+  page.once("dialog", d => d.accept());
+  await dialog.getByRole("button", { name: "Ta bort fältmall" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(deletes).toBe(1);
+});
+
+test("team invitation status and contact search explain unavailable actions", async ({ page }) => {
+  await workspace(page);
+  await page.route("**/v1/team/invitations?**", route => route.fulfill({ json: { data: [{
+    id: "expired", email: "expired@example.invalid", role: "reader", expires_at: "2020-01-02T18:00:00Z",
+  }] } }));
+  await page.route("**/v1/team/invitations", route => {
+    const email = route.request().postDataJSON().email;
+    return route.fulfill(email === "second@example.invalid"
+      ? { status: 400, json: { error: { code: "REQUEST_FAILED" } } }
+      : { json: { data: { token: "a".repeat(64) } } });
+  });
+  await page.getByRole("button", { name: "Företag & team", exact: true }).click();
+  await page.getByLabel("Sök kontakt").fill("Ingen match");
+  await expect(page.getByText("Inga kontakter matchar sökningen.")).toBeVisible();
+  await page.getByRole("tab", { name: "Team", exact: true }).click();
+  const expired = page.locator(".list-row").filter({ hasText: "expired@example.invalid" });
+  await expect(expired.getByText("Utgången")).toBeVisible();
+  await expect(expired.getByText(/Läsare.*Giltig till/)).toBeVisible();
+  await expect(expired.getByRole("button", { name: "Återkalla inbjudan" })).toHaveCount(0);
+  await page.getByLabel("E-post för inbjudan").fill("first@example.invalid");
+  await page.getByRole("button", { name: "Skapa inbjudningslänk" }).click();
+  const link = page.getByLabel("Inbjudningslänk – visas bara nu");
+  await expect(link).toHaveValue(/a{64}$/);
+  await page.getByLabel("E-post för inbjudan").fill("second@example.invalid");
+  await page.getByRole("button", { name: "Skapa inbjudningslänk" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(link).toHaveValue(/a{64}$/);
+});
+
+test("delivery refresh holds its lock, updates recipients and leaves sent review accurate", async ({ page }) => {
+  const envelope = {
+    id: editorEnvelopeId, organization_id: org, title: "Statusavtal", status: "sent",
+    generation: 1, expires_days: 14, updated_at: "2026-11-15T23:30:00Z",
+  };
+  const recipient = {
+    id: editorRecipientId, name: "Testmottagare", email: "recipient@example.invalid",
+    method: "email_approval", position: 1, status: "pending",
+  };
+  await workspace(page, [envelope], [recipient]);
+  let requests = 0;
+  let release!: () => void;
+  let updated = false;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/rest/v1/al_envelopes?**", async route => {
+    if (!new URL(route.request().url()).searchParams.has("id")) return route.fallback();
+    requests++;
+    await wait;
+    updated = true;
+    return route.fulfill({ json: { ...envelope, status: "completed" } });
+  });
+  await page.route("**/rest/v1/al_recipients?**", route => route.fulfill({
+    json: [{ ...recipient, status: updated ? "signed" : "pending" }],
+  }));
+  await page.getByRole("button", { name: "Öppna Statusavtal" }).click();
+  await page.getByRole("button", { name: "Till mottagare" }).click();
+  await expect(page.getByRole("heading", { name: "Vem ska signera – och hur?" })).toBeFocused();
+  await expect(page.getByText("Väntar på svar", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Skicka påminnelse" })).toBeVisible();
+  const refresh = page.getByRole("button", { name: "Uppdatera leveransstatus" });
+  await refresh.click();
+  await expect.poll(() => requests).toBe(1);
+  await expect(refresh).toBeDisabled();
+  release();
+  await expect(page.getByText("Godkänd", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Skicka påminnelse" })).toHaveCount(0);
+  await expect(refresh).toBeEnabled();
+  expect(requests).toBe(1);
+  await page.getByRole("button", { name: /Granska.*skicka/i }).click();
+  await expect(page.getByText("Färdigt", { exact: true })).toBeVisible();
+  await expect(page.getByText("Ditt utkast är sparat.", { exact: false })).toHaveCount(0);
+});
