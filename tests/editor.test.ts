@@ -14,3 +14,13 @@ test('field validation checks actual document pages, recipients, IDs, bounds and
     assert.throws(() => validateEditorFields([value], [doc], recipients), /FIELD_OUTSIDE_PAGE/); assert.throws(() => validateEditorFields([f, f], [doc], recipients), /INVALID_FIELDS/); assert.throws(() => validateEditorFields([{ ...f, required: 'false' as any }], [doc], recipients), /INVALID_FIELDS/); });
 test('template geometry and role validation rejects fractional pages, missing roles and invalid required values', () => { for (const patch of [{ page: 1.1 }, { recipientRole: ' ' }, { required: 'yes' }, { width: 1.1 }, { label: 'x'.repeat(121) }])
     assert.throws(() => validateTemplateFields([{ ...t.fields[0], ...patch } as any]), /INVALID_TEMPLATE_LAYOUT/); validateTemplateFields(t.fields); });
+
+test('template validation accepts legacy IDs but checks PDF pages and printed field overlaps', () => {
+    const source = t.fields[0];
+    const second = { ...source, id:'older-field:2', recipientRole:'Kund', label:'Adress' };
+    assert.doesNotThrow(() => validateTemplateFields([source, second]));
+    assert.throws(() => validateTemplateFields([source, second], 2), /FIELD_OVERLAP/);
+    assert.throws(() => validateTemplateFields([{ ...source, page:1 }], 1), /INVALID_TEMPLATE_LAYOUT/);
+    assert.throws(() => validateTemplateFields([{ ...source, id:2 as any }]), /INVALID_TEMPLATE_LAYOUT/);
+    assert.doesNotThrow(() => validateTemplateFields([source, {...second, page:1}], 2));
+});

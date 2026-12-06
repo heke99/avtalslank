@@ -3,7 +3,7 @@ import {bounded} from './deadline';
 import {ContactTransfer} from "./ContactTransfer";
 import {TeamInvitations} from "./AccountOperations";
 import {activityLabel} from "../../packages/domain/src/activity";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { supabase, rpc, displayError } from "./client";
 import {
   documentProcessingFailed,
@@ -34,6 +34,7 @@ type Activity = {
   created_at: string;
   actor_id: string | null;
   envelope_id?: string | null;
+  envelope_title?: string | null;
   metadata: unknown;
 };
 export function downloadJson(name: string, data: unknown) {
@@ -345,56 +346,83 @@ export function DuplicateDraft({
     </>
   );
 }
-export function ContactPicker({
-  orgId,
-  onPick,
-  action,
-}: {
-  orgId: string;
-  onPick: (c: Contact) => void;
-  action: Action;
-}) {
-  const [contacts, setContacts] = useState<Contact[]>([]);
+function useWorkspaceContacts(orgId: string, search: string, archived = false) {
+  const pageSize = 200;
+  const [results, setResults] = useState<{key: string; rows: Contact[]; more: boolean}>();
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const scope = JSON.stringify([orgId, archived, search.trim()]);
+  const request = useRef({ scope, version: 0 });
+  request.current.scope = scope;
+  const current = results?.key === scope ? results : undefined;
+  async function load(append = false) {
+    if (request.current.scope !== scope) return;
+    const version = ++request.current.version;
+    const isCurrent = () => request.current.scope === scope && request.current.version === version;
+    const previous = append ? current?.rows ?? [] : [];
+    const after = previous.at(-1);
+    setLoading(true);
+    setError("");
+    try {
+      const rows = await rpc<Contact[]>("al_list_workspace_contacts", {
+        p_org: orgId, p_archived: archived, p_query: search.trim(), p_limit: pageSize + 1,
+        p_after_name: after?.name ?? null, p_after_id: after?.id ?? null,
+      });
+      if (isCurrent()) {
+        const knownIds = new Set(previous.map(contact => contact.id));
+        const page = rows.slice(0, pageSize).filter(contact => !knownIds.has(contact.id));
+        setResults({ key: scope, rows: [...previous, ...page], more: rows.length > pageSize });
+      }
+    } catch (reason) {
+      if (isCurrent()) {
+        setError(displayError(reason));
+        throw reason;
+      }
+    } finally {
+      if (isCurrent()) setLoading(false);
+    }
+  }
   useEffect(() => {
-    let active = true;
-    action(async () => {
-      const { data, error } = await bounded(supabase
-        .from("al_contacts")
-        .select("*")
-        .eq("organization_id", orgId)
-        .eq("archived", false)
-        .order("name")
-        .limit(200));
-      if (error) throw error;
-      if (active) setContacts(data ?? []);
-    });
-    return () => {
-      active = false;
-    };
-  }, [orgId]);
+    const timer = setTimeout(() => void load().catch(() => undefined), search.trim() ? 200 : 0);
+    return () => { clearTimeout(timer); request.current.version++; };
+  }, [scope]);
+  return { contacts: current?.rows ?? [], more: current?.more ?? false, error, loading, load };
+}
+
+export function ContactPicker({ orgId, onPick }: { orgId: string; onPick: (c: Contact) => void }) {
+  const [query, setQuery] = useState("");
+  const { contacts, more, error, loading, load } = useWorkspaceContacts(orgId, query);
   return (
     <div className="two-columns">
+      <label>Sök sparad kontakt
+        <input type="search" maxLength={160} value={query} onChange={event => setQuery(event.target.value)} />
+      </label>
       <label>
         Fyll i från sparad kontakt
         <select
           defaultValue=""
-          onChange={(e) => {
-            const c = contacts.find((c) => c.id === e.target.value);
-            e.target.value = "";
-            if (c) onPick(c);
+          onChange={event => {
+            const contact = contacts.find(item => item.id === event.target.value);
+            event.target.value = "";
+            if (contact) onPick(contact);
           }}
         >
           <option value="">Välj kontakt</option>
-          {contacts.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name} · {c.email}
-            </option>
+          {contacts.map(contact => (
+            <option key={contact.id} value={contact.id}>{contact.name} · {contact.email}</option>
           ))}
         </select>
       </label>
+      {error && <p role="alert">Kontakterna kunde inte läsas in. {error}
+        <button type="button" className="secondary" onClick={() => void load().catch(() => undefined)}>Försök igen</button>
+      </p>}
+      {query.trim() && !loading && !error && !contacts.length && <p role="status">Inga sparade kontakter matchar sökningen.</p>}
+      {more && <button type="button" className="secondary" disabled={loading}
+        onClick={() => void load(true).catch(() => undefined)}>Visa fler sparade kontakter</button>}
     </div>
   );
 }
+
 type WorkspaceOrganization = { id: string; name: string; registration_number: string | null };
 export function WorkspaceOperations({
   orgId,
@@ -411,30 +439,20 @@ export function WorkspaceOperations({
 }) {
   const [tab, setTab] = useState("contacts"),
     [activitySearch,setActivitySearch]=useState(""),
-    [contacts, setContacts] = useState<Contact[]>([]),
     [members, setMembers] = useState<Member[]>([]),
     [events, setEvents] = useState<Activity[]>([]),
     [summary, setSummary] = useState<any>(null),
     [activityMore,setActivityMore]=useState(true),
     [activityLoaded, setActivityLoaded] = useState(false),
-    [contactError, setContactError] = useState(""),
     [org, setOrg] = useState<WorkspaceOrganization | null>(null),
     [userId, setUserId] = useState(""),
     [edit, setEdit] = useState<Contact | null>(null),
     [showArchived, setShowArchived] = useState(false),
     [search, setSearch] = useState(""),
     [month, setMonth] = useState(() => new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Stockholm",year:"numeric",month:"2-digit"}).format(new Date()));
-  async function loadContacts() {
-    try {
-      const result = await bounded(supabase.from("al_contacts").select("*")
-        .eq("organization_id", orgId).order("name").limit(500));
-      if (result.error) throw result.error;
-      setContacts(result.data ?? []);
-      setContactError("");
-    } catch (error) {
-      setContactError(displayError(error));
-    }
-  }
+  const {
+    contacts: visibleContacts, more: moreContacts, error: contactError, loading: contactsLoading, load: loadContacts,
+  } = useWorkspaceContacts(orgId, search, showArchived);
   async function loadAccess() {
     const [membership, organization, user] = await bounded(Promise.all([
       supabase.from("al_memberships").select("*").eq("organization_id", orgId),
@@ -448,7 +466,6 @@ export function WorkspaceOperations({
     setUserId(user.data.user?.id ?? "");
   }
   useEffect(() => {
-    void loadContacts();
     void action(loadAccess);
     setEvents([]);
     setSummary(null);
@@ -491,10 +508,9 @@ export function WorkspaceOperations({
     setTab(id);
     if (id === "activity" && !activityLoaded && !busy) void action(() => activity());
   }
-  const visibleContacts=contacts.filter(c=>c.archived===showArchived&&[c.name,c.email,c.company].join(' ').toLocaleLowerCase('sv').includes(search.trim().toLocaleLowerCase('sv')));
   const visibleEvents = events.filter(event => [
     activityLabel(event.kind), event.kind, event.envelope_id,
-    event.envelope_id ? agreementTitles.get(event.envelope_id) : undefined,
+    event.envelope_title ?? (event.envelope_id ? agreementTitles.get(event.envelope_id) : undefined),
   ].join(" ").toLocaleLowerCase("sv").includes(activitySearch.trim().toLocaleLowerCase("sv")));
   return (
     <section className="operations">
@@ -540,7 +556,7 @@ export function WorkspaceOperations({
       </div>
       <div role="tabpanel" id="workspace-panel-contacts" aria-labelledby="workspace-tab-contacts" hidden={tab !== "contacts"}>
           {contactError && <p role="alert">Kontaktregistret kunde inte läsas in. {contactError}
-            <button type="button" className="secondary" onClick={() => void loadContacts()}>Försök igen</button>
+            <button type="button" className="secondary" onClick={() => void loadContacts().catch(() => undefined)}>Försök igen</button>
           </p>}
           <div className="two-columns">
             <label>
@@ -549,6 +565,7 @@ export function WorkspaceOperations({
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
+                maxLength={160}
                 placeholder="Namn, e-post eller företag"
               />
             </label>
@@ -561,9 +578,9 @@ export function WorkspaceOperations({
               Visa arkiverade
             </label>
           </div>
-          <p className="muted">Visar upp till 500 kontakter.</p>
+          {contactsLoading && <p role="status">Läser in kontakter…</p>}
           <ContactTransfer key={orgId} orgId={orgId} writable={writable} visible={visibleContacts} onImported={loadContacts}/>
-          {search.trim() && visibleContacts.length === 0 && <p role="status">Inga kontakter matchar sökningen.</p>}
+          {search.trim() && !contactsLoading && !contactError && visibleContacts.length === 0 && <p role="status">Inga kontakter matchar sökningen.</p>}
           {visibleContacts
             .map((c) => (
               <div className="list-row" key={c.id}>
@@ -606,6 +623,8 @@ export function WorkspaceOperations({
                 )}
               </div>
             ))}
+          {moreContacts && <button type="button" className="secondary" disabled={contactsLoading}
+            onClick={() => void loadContacts(true).catch(() => undefined)}>Visa fler kontakter</button>}
           {writable && (
             <form
               className="operation-form"
@@ -818,7 +837,7 @@ export function WorkspaceOperations({
             <div className="list-row" key={e.id}>
               <div className="grow">
                 <strong>{activityLabel(e.kind)}</strong>
-                {e.envelope_id && <small>{agreementTitles.get(e.envelope_id) ?? "Avtal"} · Referens {e.envelope_id}</small>}
+                {e.envelope_id && <small>{e.envelope_title ?? agreementTitles.get(e.envelope_id) ?? "Avtal"} · Referens {e.envelope_id}</small>}
               </div>
               <time>
                 {new Date(e.created_at).toLocaleString("sv-SE", {

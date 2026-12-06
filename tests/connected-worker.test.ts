@@ -104,6 +104,14 @@ test("email timeout persists reconciliation, accepted is separate from delivered
   } as any);
   assert.equal(outcomes.at(-1).status, "accepted");
   assert.equal(outcomes.at(-1).reference, "provider-id");
+  const retryAt = new Date(Date.now() + 120_000).toUTCString();
+  await processSigningJob(db, config, work, {
+    fetch: async () => new Response(null, {status:429, headers:{"Retry-After":retryAt}}),
+    postWebhook: async () => 204,
+  });
+  assert.equal(outcomes.at(-1).status, "pending");
+  assert.equal(outcomes.at(-1).error, "EMAIL_HTTP_429");
+  assert.ok(Math.abs(Date.parse(outcomes.at(-1).retryAt) - Date.parse(retryAt)) <= 1000);
 });
 
 test("the public signing endpoint accepts a form with 130 individually valid long answers", async () => {

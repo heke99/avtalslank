@@ -167,8 +167,7 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
     setBusy(true);setError("");setFieldError(undefined);
     try{
       if (retryUpload) { await retryUpload(); return; }
-      validateTemplateFields(fields);
-      if(fields.some(field=>field.page>=pageCount))throw Error("INVALID_TEMPLATE_LAYOUT");
+      validateTemplateFields(fields, pageCount);
       if(useTemplate)await applyTemplate(source);
       else await save(source);
     }catch(e){setError(displayError(e));}

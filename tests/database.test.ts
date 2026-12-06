@@ -1859,12 +1859,88 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         });
         return { e, r, hash, result, otherHash };
       }
+      async function leaseInvitation(envelopeId: string) {
+        const lease = crypto.randomUUID();
+        await db.exec("reset role");
+        const job = await one(
+          `update al_private.signing_outbox set status='running', lease_token=$2,
+            lease_until=now()+interval '5 minutes', attempts=1
+           where envelope_id=$1 and kind='invitation' returning id`,
+          [envelopeId, lease],
+        );
+        await service();
+        return { id: job.id, lease };
+      }
+      async function beginHandoff(job: {id: string; lease: string}, tokenHash: string) {
+        return (await one("select public.al_signing_mail_preflight($1,$2,$3) data", [
+          job.id, job.lease, tokenHash,
+        ])).data;
+      }
       const cancelled = await started();
+      const unstarted = await leaseInvitation(cancelled.e.id);
       assert.equal((await flow(cancelled.e.id, "cancel")).status, "cancelled");
+      assert.equal(await beginHandoff(unstarted, cancelled.hash), false);
+      await db.query("select public.al_signing_worker('finish',$1,$2,$3)", [
+        unstarted.id, unstarted.lease, {status:"failed", error:"EMAIL_LINK_NOT_ELIGIBLE"},
+      ]);
+      await db.exec("reset role");
+      const stoppedMail = await one(
+        "select status,mail_handoff_started_at,lease_token from al_private.signing_outbox where id=$1",
+        [unstarted.id],
+      );
+      assert.deepEqual(stoppedMail, {status:"cancelled",mail_handoff_started_at:null,lease_token:null});
+      await service();
       assert.equal((await flow(cancelled.e.id, "cancel")).status, "cancelled");
       await db.exec("reset role");
       const cancelEvents = await one("select count(*)::int as n from public.al_events where envelope_id=$1 and kind='envelope.cancelled'", [cancelled.e.id]);
       assert.equal(cancelEvents.n, 1);
+      const eventDelivery = await one(
+        `select id from al_private.signing_outbox where envelope_id=$1 and kind='webhook'
+           and payload->>'endpointId'=$2 and payload->'event'->>'type'='envelope.cancelled'`,
+        [cancelled.e.id,webhookId],
+      );
+      const { processSigningJob } = await import("../apps/worker/signing.ts");
+      const { verifyWebhook } = await import("../packages/webhooks/src/index.ts");
+      const appliedEvents = new Set<string>();
+      for (const attempt of [1,2]) {
+        await db.exec("reset role");
+        const lease = crypto.randomUUID();
+        const job = await one(
+          `update al_private.signing_outbox set status='running',lease_token=$2,
+            lease_until=now()+interval '5 minutes',attempts=$3
+           where id=$1 and status='pending' returning *`,
+          [eventDelivery.id,lease,attempt],
+        );
+        await service();
+        const client = {
+          rpc: async (method: string, args: Record<string, unknown>) => {
+            if (method === "al_webhook_delivery_context") return {data:(await one(
+              "select public.al_webhook_delivery_context($1,$2) data",[args.p_id,args.p_lease],
+            )).data,error:null};
+            assert.equal(method,"al_signing_worker");
+            return {data:(await one("select public.al_signing_worker($1,$2,$3,$4) data", [
+              args.p_action,args.p_id,args.p_lease,args.p_payload,
+            ])).data,error:null};
+          },
+        };
+        await processSigningJob(client as any, {} as any, {job}, {
+          fetch: async () => { throw Error("EMAIL_MUST_NOT_BE_USED"); },
+          postWebhook: async (_url,body,headers) => {
+            const event = JSON.parse(body);
+            assert.equal(event.type,"envelope.cancelled");
+            assert.equal(event.envelopeId,cancelled.e.id);
+            assert.equal(headers["x-avtalslank-event-id"],event.id);
+            assert.equal(await verifyWebhook({
+              body,timestamp:headers["x-avtalslank-timestamp"],signature:headers["x-avtalslank-signature"],
+            },"9".repeat(64)),true);
+            appliedEvents.add(event.id);
+            return attempt === 1 ? 503 : 204;
+          },
+        });
+      }
+      await db.exec("reset role");
+      assert.equal((await one("select status from al_private.signing_outbox where id=$1",[eventDelivery.id])).status,"completed");
+      assert.equal(appliedEvents.size,1);
       await service();
       await assert.rejects(
         db.query("select public.al_signer_command($1,'view')", [
@@ -1872,6 +1948,28 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         ]),
         /INVALID_SIGNING_LINK/,
       );
+      const alreadyStarted = await started();
+      const handedOff = await leaseInvitation(alreadyStarted.e.id);
+      assert.equal(await beginHandoff(handedOff, alreadyStarted.hash), true);
+      assert.equal(await beginHandoff(handedOff, alreadyStarted.hash), false);
+      assert.equal((await flow(alreadyStarted.e.id, "cancel")).status, "cancelled");
+      await db.exec("reset role");
+      const activeDelivery = await one(
+        "select status,mail_handoff_started_at from al_private.signing_outbox where id=$1", [handedOff.id],
+      );
+      assert.equal(activeDelivery.status, "running");
+      assert.ok(activeDelivery.mail_handoff_started_at);
+      await db.query("update al_private.signing_outbox set lease_until=now()-interval '1 minute' where id=$1", [
+        handedOff.id,
+      ]);
+      await service();
+      await db.query("select public.al_signing_worker('claim')");
+      await db.exec("reset role");
+      assert.deepEqual(await one(
+        "select status,last_error from al_private.signing_outbox where id=$1", [handedOff.id],
+      ), {status:"reconcile",last_error:"LEASE_EXPIRED_UNKNOWN_OUTCOME"});
+      await service();
+
       const declined = await started();
       const response = (
         await one("select public.al_signer_command($1,'decide',$2) data", [
@@ -2433,6 +2531,18 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     await db.query("select public.al_finish_template_scan($1,$2,'ready',1)",[path,planned.lease]);
     await actor(a);
     await assert.rejects(db.query('select public.al_save_pdf_template($1,$2,$3,$4)',[oa,'Out of bounds',[{...fields[0],page:2}],path]),/INVALID_TEMPLATE_LAYOUT/);
+    const first = {...fields[0],id:"legacy-field:a"};
+    const companion = {...first,id:"legacy-field:b",label:"Adress",recipientRole:" Avsändare "};
+    const fieldTemplate = (await one("select public.al_save_template($1,'Legacy fields',$2) data", [
+      oa,[first,companion],
+    ])).data;
+    assert.equal(fieldTemplate.fields[0].id,first.id);
+    await assert.rejects(db.query("select public.al_save_template($1,'Bad field',$2)",[
+      oa,[{...first,type:null}],
+    ]),/INVALID_FIELDS/);
+    await assert.rejects(db.query("select public.al_save_pdf_template($1,$2,$3,$4)",[
+      oa,"Overlapping PDF",[first,{...companion,recipientRole:"Avsändare"}],path,
+    ]),/FIELD_OVERLAP/);
     const saved=(await one('select public.al_save_pdf_template($1,$2,$3,$4) data',[oa,'Test PDF',fields,path])).data;
     assert.equal((await one('select public.al_save_pdf_template($1,$2,$3,$4) data',[oa,'Test PDF',fields,path])).data.id,saved.id);
     await assert.rejects(db.query('select public.al_save_template($1,$2,$3,$4,$5)',[
@@ -2655,6 +2765,72 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     assert.equal(invites.length,200);
     assert.ok(invites.some((invitation:any) => invitation.email==="pending-boundary@example.invalid"));
   });
+  await t.test('contact queries page a large register and keep their workspace boundary', async () => {
+    await db.exec("reset role");
+    await db.query(
+      `insert into public.al_contacts(organization_id,name,email,company)
+       select $1,'A kontakt '||lpad(i::text,3,'0'),'paged-contact-'||i||'@example.invalid','Prov'
+       from generate_series(1,510) i`, [oa],
+    );
+    await db.query(
+      `insert into public.al_contacts(organization_id,name,email,company)
+       values ($1,'Örjan Äldre','old-contact@example.invalid','Sökbolag'),
+              ($2,'Örjan Privat','private-contact@example.invalid','Sökbolag')`, [oa,ob],
+    );
+    await actor(a);
+    const first = (await db.query(
+      "select id,name from public.al_list_workspace_contacts($1,false,'A kontakt',200)", [oa],
+    )).rows as {id: string; name: string}[];
+    const after = first.at(-1)!;
+    const second = (await db.query(
+      "select id,name from public.al_list_workspace_contacts($1,false,'A kontakt',200,$2,$3)",
+      [oa,after.name,after.id],
+    )).rows as {id: string; name: string}[];
+    assert.equal(first.length,200);
+    assert.equal(second.length,200);
+    assert.equal(second[0].name,"A kontakt 201");
+    assert.equal(new Set([...first,...second].map(contact => contact.id)).size,400);
+    const targeted = (await db.query(
+      "select email from public.al_list_workspace_contacts($1,false,'Sökbolag',200)", [oa],
+    )).rows;
+    assert.deepEqual(targeted,[{email:"old-contact@example.invalid"}]);
+    await assert.rejects(db.query("select public.al_list_workspace_contacts($1)",[ob]),/ACCESS_DENIED/);
+  });
+
+  await t.test('workspace summary and agreement pages cover a large tenant without returning its full history', async () => {
+    await db.exec("reset role");
+    await db.query(
+      `insert into public.al_envelopes(organization_id,title,status,updated_at,created_by)
+       select $1,'Historikunderlag '||lpad(i::text,3,'0'),'draft',
+         '2026-03-29 21:00:00+00'::timestamptz+i*interval '1 second',$2
+       from generate_series(1,305) i`, [oa,a],
+    );
+    await db.query(
+      `insert into public.al_envelopes(organization_id,title,status,updated_at,created_by)
+       values ($1,'Historikunderlag efter svensk midnatt','draft','2026-03-29 22:01:00+00',$2),
+              ($3,'Historikunderlag Privat','draft','2026-03-29 21:20:00+00',$4)`, [oa,a,ob,b],
+    );
+    await actor(a);
+    const summary = (await one("select public.al_workspace_agreement_overview($1) data",[oa])).data;
+    assert.ok(summary.total >= 306);
+    assert.ok(summary.draft >= 306);
+    const page = async (after?: {id:string;updated_at:string}) =>
+      (await db.query(
+        `select id,title,updated_at from public.al_list_workspace_agreements(
+           $1,'Historikunderlag','draft','2026-03-29','2026-03-29','latest',100,$2,$3
+         )`,[oa,after?.updated_at??null,after?.id??null],
+      )).rows as {id:string;title:string;updated_at:string}[];
+    const first = await page();
+    const second = await page(first.at(-1));
+    assert.equal(first.length,100);
+    assert.equal(first[0].title,"Historikunderlag 305");
+    assert.equal(second[0].title,"Historikunderlag 205");
+    assert.equal(new Set([...first,...second].map(row=>row.id)).size,200);
+    assert.ok(![...first,...second].some(row=>row.title.includes("midnatt")||row.title.includes("Privat")));
+    await assert.rejects(db.query("select public.al_workspace_agreement_overview($1)",[ob]),/ACCESS_DENIED/);
+    await assert.rejects(db.query("select public.al_list_workspace_agreements($1)",[ob]),/ACCESS_DENIED/);
+  });
+
   await t.test("a lost draft creation response retains one draft and rejects a different title", async () => {
     await actor(a);
     const id = crypto.randomUUID();

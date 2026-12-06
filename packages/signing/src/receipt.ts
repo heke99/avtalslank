@@ -6,6 +6,9 @@ import { PDFDocument, StandardFonts, type PDFFont } from 'pdf-lib';
 
 const require = createRequire(import.meta.url);
 const fontPackages = ['@fontsource/noto-sans', '@fontsource/noto-sans-sc'];
+const arabicFontPath = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
+const arabicWords = /[\p{Script_Extensions=Arabic}]+(?: +[\p{Script_Extensions=Arabic}]+)*/gu;
+let arabicFontBytes: Promise<Buffer> | undefined;
 let catalog: Promise<{ file: string; ranges: [number, number][] }[]> | undefined;
 
 function fontCatalog() {
@@ -29,6 +32,21 @@ export async function appendApprovalReceipt(bytes:Uint8Array, context:{envelopeI
   const standardCharacters=new Set(standard.getCharacterSet());
   const embedded=new Map<string,{font:PDFFont;characters:Set<number>}>();
   let page=pdf.addPage([595,842]),y=800;
+
+  let arabicFont: PDFFont | undefined;
+  let arabicCoverage: Set<number> | undefined;
+
+  async function selectArabic(text: string) {
+    if (!arabicFont) {
+      arabicFont = await pdf.embedFont(await (arabicFontBytes ??= readFile(arabicFontPath)), { subset: true });
+      arabicCoverage = new Set(arabicFont.getCharacterSet());
+    }
+    const coverage = arabicCoverage!;
+    return [...text].every(character => coverage.has(character.codePointAt(0)!))
+      ? { font: arabicFont, text }
+      : null;
+  }
+
 
   async function select(character: string): Promise<{ font: PDFFont; text: string }> {
     const code=character.codePointAt(0)!;
@@ -59,14 +77,34 @@ export async function appendApprovalReceipt(bytes:Uint8Array, context:{envelopeI
       }
       y-=14;runs=[];width=0;
     }
-    for(const character of value.replace(/[\r\n\t]/g,' ')){
-      const run=await select(character);
+    function add(run: {font: PDFFont; text: string}) {
       const length=run.font.widthOfTextAtSize(run.text,9);
-      if(width+length>535)write();
+      if(runs.length && width+length>535)write();
       const previous=runs.at(-1);
       if(previous?.font===run.font)previous.text+=run.text;else runs.push(run);
       width+=length;
     }
+    const cleaned = value.replace(/[\r\n\t]/g, ' ');
+    let end = 0;
+    for (const match of cleaned.matchAll(arabicWords)) {
+      const arabicRun = await selectArabic(match[0]);
+      if (!arabicRun) continue;
+      for (const character of cleaned.slice(end, match.index)) add(await select(character));
+      if (arabicRun.font.widthOfTextAtSize(arabicRun.text, 9) <= 535) {
+        add(arabicRun);
+      } else {
+        for (const word of arabicRun.text.split(/(?<= )/u)) {
+          if (arabicRun.font.widthOfTextAtSize(word, 9) <= 535) {
+            add({font: arabicRun.font, text: word});
+          } else {
+            const graphemes = new Intl.Segmenter('ar', {granularity: 'grapheme'}).segment(word);
+            for (const {segment} of graphemes) add({font: arabicRun.font, text: segment});
+          }
+        }
+      }
+      end = match.index + match[0].length;
+    }
+    for (const character of cleaned.slice(end)) add(await select(character));
     if(runs.length)write();
   }
   for(const row of ['Avtalslänk – signeringsbilaga',`Avtals-ID: ${context.envelopeId}`,`Dokument-ID: ${context.documentId}`,`Original SHA-256: ${context.originalHash}`,`Dokumentuppsättning SHA-256: ${context.snapshotHash}`,'Metod: godkännande via e-post','Identitetsuppgifterna är självdeklarerade.','Tidpunkten har registrerats av Avtalslänks server.',''])await line(row);

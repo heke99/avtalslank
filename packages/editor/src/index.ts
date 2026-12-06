@@ -25,17 +25,23 @@ export type EditorDocument = {
     page_count: number | null;
 };
 export function templateList<T extends FieldTemplate>(templates: T[], query: string, sort: string) { const q = query.trim().toLocaleLowerCase('sv'); return templates.filter(t => (t.name + ' ' + t.fields.map(f => f.label + ' ' + f.recipientRole).join(' ')).toLocaleLowerCase('sv').includes(q)).toSorted((a, b) => (sort === 'fields' ? b.fields.length - a.fields.length : sort === 'version' ? b.version - a.version : a.name.localeCompare(b.name, 'sv')) || a.id.localeCompare(b.id)); }
-export function validateTemplateFields(fields: TemplateField[]) { try {
-    validateFields(fields);
-    if (!fields.length || fields.some(f=>f.type==="signature")) throw Error();
-    if (fields.length > 200 || fields.some(f => f.label.trim().length > 120 || f.recipientRole.trim().length > 120 || typeof f.required !== 'boolean'))
-        throw Error();
-    assertSeparatedFields(fields, (left, right) => left.recipientRole !== right.recipientRole);
+export function validateTemplateFields(fields: TemplateField[], pdfPageCount?: number) {
+    try {
+        validateFields(fields);
+        if (!fields.length || fields.length > 200 || fields.some(field =>
+            typeof field.id !== 'string' || !field.id.trim() || !['text', 'date'].includes(field.type)
+            || [...field.label.trim()].length > 120 || [...field.recipientRole.trim()].length > 120
+            || typeof field.required !== 'boolean'
+        )) throw Error();
+        if (pdfPageCount !== undefined && (!Number.isInteger(pdfPageCount) || pdfPageCount < 1
+            || pdfPageCount > 100 || fields.some(field => field.page >= pdfPageCount))) throw Error();
+        assertSeparatedFields(fields, (left, right) =>
+            pdfPageCount !== undefined || left.recipientRole.trim() !== right.recipientRole.trim());
+    } catch (error) {
+        if (error instanceof Error && error.message === 'FIELD_OVERLAP') throw error;
+        throw Error('INVALID_TEMPLATE_LAYOUT');
+    }
 }
-catch (error) {
-    if (error instanceof Error && error.message === 'FIELD_OVERLAP') throw error;
-    throw Error('INVALID_TEMPLATE_LAYOUT');
-} }
 export function templateRoles(template: FieldTemplate) { return [...new Set(template.fields.map(f => String(f.recipientRole ?? '').trim()))]; }
 export function validateEditorFields(fields: Field[], documents: EditorDocument[], recipients: {
     id: string;

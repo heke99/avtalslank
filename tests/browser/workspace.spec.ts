@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { filterAgreements, type AgreementRow } from "../../packages/workspace/src/index.ts";
 const ref = "ykddnagtuacflilbchwx",
   org = "11111111-1111-4111-8111-111111111111";
 async function workspace(page: Page, initialEnvelopes:Array<Record<string,unknown>>=[], initialRecipients:Array<Record<string,unknown>>=[], initialTemplates:Array<Record<string,unknown>>=[], initialDocuments:Array<Record<string,unknown>>=[]) {
@@ -96,7 +97,17 @@ async function workspace(page: Page, initialEnvelopes:Array<Record<string,unknow
           active: true,
         },
       ];
-    else if (path.endsWith("/al_contacts")) value = contacts;
+    else if (path.endsWith("/al_list_workspace_contacts")) {
+      const body = req.postDataJSON();
+      const query = body.p_query.toLowerCase();
+      const matches = contacts.filter(contact => {
+        const scope = !contact.organization_id || contact.organization_id === body.p_org;
+        const text = [contact.name, contact.email, contact.company].join(" ").toLowerCase();
+        return scope && contact.archived === body.p_archived && text.includes(query);
+      }).sort((a,b) => String(a.name).localeCompare(String(b.name)) || String(a.id).localeCompare(String(b.id)));
+      const after = body.p_after_id ? matches.findIndex(contact => contact.id === body.p_after_id) + 1 : 0;
+      value = matches.slice(after, after + body.p_limit);
+    }
     else if (path.endsWith("/al_save_contact")) {
       const b = req.postDataJSON();
       value = {
@@ -124,9 +135,25 @@ async function workspace(page: Page, initialEnvelopes:Array<Record<string,unknow
           metadata: {},
         },
       ];
-    else if (path.endsWith("/al_envelopes")) {
+    else if (path.endsWith("/al_workspace_agreement_overview")) {
+      const body = req.postDataJSON();
+      const items = envelopes.filter(item => item.organization_id === body.p_org);
+      const count = (statuses: string[]) => items.filter(item => statuses.includes(String(item.status))).length;
+      value = { total: items.length, draft:count(["draft"]), pending:count(["sent","in_progress"]),
+        finalizing:count(["finalizing"]), completed:count(["completed"]) };
+    } else if (path.endsWith("/al_list_workspace_agreements")) {
+      const b = req.postDataJSON();
+      const items = filterAgreements(envelopes as AgreementRow[], {
+        organizationId:b.p_org, query:b.p_query, status:b.p_status ?? "", from:b.p_from ?? "", to:b.p_to ?? "", sort:b.p_sort,
+      });
+      const offset = b.p_after_id ? items.findIndex(item => item.id === b.p_after_id) + 1 : 0;
+      value = items.slice(offset,offset+b.p_limit);
+    } else if (path.endsWith("/al_envelopes")) {
       const id = url.searchParams.get("id")?.replace(/^eq\./, "");
-      value = id ? envelopes.find(envelope => envelope.id === id) ?? null : envelopes;
+      const organizationId = url.searchParams.get("organization_id")?.replace(/^eq\./, "");
+      const limit = Number(url.searchParams.get("limit") ?? 100);
+      value = id ? envelopes.find(envelope => envelope.id === id) ?? null
+        : filterAgreements(envelopes as AgreementRow[],{organizationId:organizationId ?? org,query:"",status:"",from:"",to:"",sort:"latest"}).slice(0,limit);
     }
     else if (path.endsWith("/al_recipients")) value = recipients;
     else if (path.endsWith("/al_templates")) value = templates;
@@ -1054,7 +1081,7 @@ test('draft validity is editable, bounded and sent through the versioned draft c
 });
 test('CSV mapping, preview, confirmation, filtered export and import history work without emails',async({page})=>{
  await workspace(page);await page.getByRole('button',{name:'Företag & team',exact:true}).click();let posts=0;page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/contacts/imports'))posts++;});
- await page.getByLabel('CSV-fil med kontakter').setInputFiles({name:'kontakter.csv',mimeType:'text/csv',buffer:Buffer.from('Företag;E-post;Namn\nAcme;anna@example.invalid;Anna\nBeta;bea@example.invalid;Bea')});await expect(page.getByRole('heading',{name:'Förhandsgranskning – 2 kontakter'})).toBeVisible();expect(posts).toBe(0);await page.getByRole('button',{name:'Bekräfta kontaktimport'}).click();await expect(page.getByRole('status')).toContainText('Import klar: 2 nya');expect(posts).toBe(1);await expect(page.getByRole('button',{name:'Bekräfta kontaktimport'})).toBeDisabled();
+ await page.getByLabel('CSV-fil med kontakter').setInputFiles({name:'kontakter.csv',mimeType:'text/csv',buffer:Buffer.from('Företag;E-post;Namn\nAcme;anna@example.invalid;Anna\nBeta;bea@example.invalid;Bea')});await expect(page.getByRole('heading',{name:'Förhandsgranskning – 2 kontakter'})).toBeVisible();expect(posts).toBe(0);await page.getByRole('button',{name:'Bekräfta kontaktimport'}).click();await expect(page.getByRole('status').filter({hasText:'Import klar: 2 nya'})).toBeVisible();expect(posts).toBe(1);await expect(page.getByRole('button',{name:'Bekräfta kontaktimport'})).toBeDisabled();
  await page.getByLabel('Sök kontakt').fill('Anna');await expect(page.getByRole('button',{name:'Exportera visade kontakter (1)'})).toBeEnabled();const download=page.waitForEvent('download');await page.getByRole('button',{name:'Exportera visade kontakter (1)'}).click();expect((await download).suggestedFilename()).toBe('avtalslank-kontakter.csv');await page.getByRole('button',{name:'Hämta importhistorik'}).click();await expect(page.getByText('2 nya, 0 överhoppade',{exact:false})).toBeVisible();
  await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:'.verification/contact-import-desktop.png',fullPage:true,animations:'disabled'});await page.setViewportSize({width:390,height:844});await expect.poll(()=>page.locator('.sidebar').evaluate(el=>el.getBoundingClientRect().right)).toBeLessThanOrEqual(0);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);const preview=page.getByRole('region',{name:'Förhandsgranskning av kontaktimport'});expect(await preview.locator('td').nth(2).evaluate(el=>getComputedStyle(el).display)).toBe('table-cell');await page.screenshot({path:'.verification/contact-import-mobile.png',fullPage:true,animations:'disabled'});
 });
@@ -1161,7 +1188,7 @@ test('unanswered draft mutation releases the form without automatically resubmit
 
 test('contact and team loading timeout releases unrelated workspace controls',async({page})=>{
  await workspace(page);await page.clock.install();let requested=false;
- await page.route('**/rest/v1/al_contacts*',r=>{requested=true;return new Promise<void>(()=>{});});await page.getByRole('button',{name:'Företag & team',exact:true}).click();await expect.poll(()=>requested).toBe(true);await page.clock.fastForward(13000);await expect(page.getByRole('alert')).toContainText('Begäran tog för lång tid');await page.getByRole('button',{name:'Översikt',exact:true}).click();await expect(page.getByRole('button',{name:'Nytt avtal',exact:true})).toBeEnabled();
+ await page.route('**/rest/v1/rpc/al_list_workspace_contacts',r=>{requested=true;return new Promise<void>(()=>{});});await page.getByRole('button',{name:'Företag & team',exact:true}).click();await expect.poll(()=>requested).toBe(true);await page.clock.fastForward(13000);await expect(page.getByRole('alert')).toContainText('Begäran tog för lång tid');await page.getByRole('button',{name:'Översikt',exact:true}).click();await expect(page.getByRole('button',{name:'Nytt avtal',exact:true})).toBeEnabled();
 });
 
 test('returning to the same workspace ignores an older agreement response',async({page})=>{
@@ -1278,14 +1305,19 @@ test("agreement filters reset when switching companies", async ({ page }) => {
   await page.route("**/rest/v1/al_organizations*", route => route.fulfill({
     json: [{ id: org, name: "Bolag A" }, { id: otherOrg, name: "Bolag B" }],
   }));
-  await page.route("**/rest/v1/al_envelopes*", route => {
-    const other = new URL(route.request().url()).searchParams.get("organization_id") === `eq.${otherOrg}`;
-    return route.fulfill({ json: [{
-      id: editorEnvelopeId, organization_id: other ? otherOrg : org,
-      title: other ? "Avtal i B" : "Avtal i A", status: "draft",
-      generation: 1, updated_at: "2026-11-15T23:30:00Z",
-    }] });
-  });
+  for (const routePath of ["**/rest/v1/al_envelopes*", "**/rest/v1/rpc/al_list_workspace_agreements"]) {
+    await page.route(routePath, route => {
+      const request = route.request();
+      const requestedOrg = request.method() === "POST" ? request.postDataJSON().p_org
+        : new URL(request.url()).searchParams.get("organization_id")?.slice(3);
+      const other = requestedOrg === otherOrg;
+      return route.fulfill({ json: [{
+        id: editorEnvelopeId, organization_id: other ? otherOrg : org,
+        title: other ? "Avtal i B" : "Avtal i A", status: "draft",
+        generation: 1, updated_at: "2026-11-15T23:30:00Z",
+      }] });
+    });
+  }
   await page.reload();
   await page.getByRole("button", { name: "Avtal", exact: true }).click();
   await page.getByLabel("Sök på avtalstitel").fill("Avtal i A");
@@ -1502,7 +1534,7 @@ test("workspace tabs support arrows, Home and End with a labelled panel", async 
 test("contact failure leaves team permissions usable and can be retried", async ({ page }) => {
   await workspace(page);
   let broken = true;
-  await page.route("**/rest/v1/al_contacts?**", route => broken
+  await page.route("**/rest/v1/rpc/al_list_workspace_contacts", route => broken
     ? route.fulfill({ status: 400, json: { message: "Read failed" } })
     : route.fulfill({ json: [] }));
   await page.getByRole("button", { name: "Företag & team" }).click();
@@ -1660,7 +1692,7 @@ test("choosing a saved contact only fills the shared recipient form", async ({ p
     id: editorEnvelopeId, organization_id: org, title: "Kontaktavtal", status: "draft",
     generation: 1, updated_at: "2026-11-15T23:30:00Z",
   }]);
-  await page.route("**/rest/v1/al_contacts?**", route => route.fulfill({
+  await page.route("**/rest/v1/rpc/al_list_workspace_contacts", route => route.fulfill({
     json: [{ id: "saved", name: "Sparad kontakt", email: "saved@example.invalid" }],
   }));
   const writes: unknown[] = [];
@@ -2712,4 +2744,124 @@ test("Escape keeps unsaved field template changes when dismissal is declined", a
   page.once("dialog", dialog => dialog.accept());
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test('contact search reaches older contacts and discards results from a failed new search', async ({page}) => {
+  await workspace(page);
+  const old = { id: crypto.randomUUID(), name: "Alma Aktiv", email: "alma@example.invalid", archived: false };
+  const remote = { id: crypto.randomUUID(), name: "Örjan Äldre", email: "orjan@example.invalid", archived: false };
+  await page.route("**/rest/v1/rpc/al_list_workspace_contacts", route => {
+    const body = route.request().postDataJSON();
+    expect(body.p_org).toBe(org);
+    if (body.p_query === "fel") return route.fulfill({ status: 500, json: { message: "READ_FAILED" } });
+    return route.fulfill({ json: body.p_query === "Örjan" ? [remote] : [old] });
+  });
+  await page.getByRole("button", {name:"Företag & team"}).click();
+  await expect(page.getByText(old.email)).toBeVisible();
+  const search = page.getByLabel("Sök kontakt", {exact:true});
+  await search.fill("Örjan");
+  await expect(page.getByText(remote.email)).toBeVisible();
+  await expect(page.getByText(old.email)).toHaveCount(0);
+  await search.fill("fel");
+  await expect(page.getByText("Kontaktregistret kunde inte läsas in.", {exact:false})).toBeVisible();
+  await expect(page.getByText(remote.email)).toHaveCount(0);
+  await expect(page.getByText("Inga kontakter matchar sökningen.")).toHaveCount(0);
+});
+
+test('saved contact import remains successful if the list needs a separate retry', async ({page}) => {
+  await workspace(page);
+  let imports = 0;
+  let breakRefresh = false;
+  await page.route("**/rest/v1/rpc/al_list_workspace_contacts", route => breakRefresh
+    ? route.fulfill({ status: 503, json: {message:"LIST_UNAVAILABLE"} })
+    : route.fulfill({ json: [] }));
+  await page.route("**/v1/contacts/imports**", route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { data: [] } });
+    imports++;
+    breakRefresh = true;
+    return route.fulfill({ json: { data: {created:1,skipped:0,archivedSkipped:0} } });
+  });
+  await page.getByRole("button", {name:"Företag & team"}).click();
+  await page.getByLabel("CSV-fil med kontakter").setInputFiles({
+    name:"kontakter.csv", mimeType:"text/csv", buffer:Buffer.from("Namn;E-post\nTest Namn;testnamn@example.invalid\n"),
+  });
+  await page.getByRole("button", {name:"Bekräfta kontaktimport"}).click();
+  await expect(page.getByText("Import klar:", {exact:false})).toBeVisible();
+  await expect(page.getByText("Importen sparades. Kontaktlistan kunde inte uppdateras.")).toBeVisible();
+  breakRefresh = false;
+  await page.getByRole("button", {name:"Försök igen",exact:true}).click();
+  await expect(page.getByText("Kontaktregistret kunde inte läsas in.", {exact:false})).toHaveCount(0);
+  expect(imports).toBe(1);
+});
+
+test('agreement overview fetches five records and a page change ignores a pending signed detail', async ({page}) => {
+  const historical = Array.from({ length: 205 }, (_, i) => ({
+    id: '55000000-0000-4000-8000-' + String(i).padStart(12, '0'), organization_id:org,
+    title:'Historikavtal ' + String(i).padStart(3,'0'), status:'completed', generation:1,
+    updated_at:new Date(Date.UTC(2026, 10, 17, 0, i)).toISOString(),
+  }));
+  const detail = historical[0];
+  const recentLimits: string[] = [];
+  const cursorIds: (string|null)[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith('/al_envelopes') && !url.searchParams.has('id')) recentLimits.push(url.searchParams.get('limit') ?? '');
+    if (url.pathname.endsWith('/al_list_workspace_agreements')) cursorIds.push(request.postDataJSON().p_after_id);
+  });
+  await workspace(page, historical);
+  await expect(page.getByRole('button',{name:'Öppna Historikavtal 204',exact:true})).toBeVisible();
+  expect(recentLimits.length).toBeGreaterThan(0);
+  expect(recentLimits.every(limit => limit === '5')).toBe(true);
+  expect(cursorIds).toEqual([]);
+  await page.getByRole('button',{name:'Avtal',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Öppna Historikavtal 105',exact:true})).toBeVisible();
+  await page.route('**/v1/signed-search?**', route => route.fulfill({
+    json:{data:{items:[{...detail,finalized_at:detail.updated_at}],nextCursor:null}},
+  }));
+  let requested = false;
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/rest/v1/al_envelopes?**', async route => {
+    if (!new URL(route.request().url()).searchParams.has('id')) return route.fallback();
+    requested = true;
+    await wait;
+    return route.fulfill({ json: detail });
+  });
+  await page.getByLabel('Namn, företag, organisationsnummer eller e-post').fill('Första');
+  await page.getByRole('button',{name:'Sök signerade avtal',exact:true}).click();
+  await page.getByRole('button',{name:'Öppna avtal Historikavtal 000',exact:true}).click();
+  await expect.poll(() => requested).toBe(true);
+  await page.getByRole('button',{name:'Nästa sida',exact:true}).click();
+  await expect(page.getByText('Sida 2',{exact:true})).toBeVisible();
+  release();
+  await expect(page.getByRole('button',{name:'Öppna Historikavtal 104',exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:detail.title,exact:true})).toHaveCount(0);
+  expect(cursorIds).toEqual([null,historical[105].id]);
+});
+
+test('failed new signed search clears prior rows while a failed next page preserves the labelled selection', async ({page}) => {
+  await workspace(page);
+  await page.route('**/v1/signed-search?**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('query') === 'Fel' || params.has('cursor'))
+      return route.fulfill({status:503,json:{error:{code:'TEMPORARY_FAILURE'}}});
+    return route.fulfill({json:{data:{
+      items:[{id:editorEnvelopeId,title:'Befintligt resultat',company:'Bolag',finalized_at:'2026-11-17T08:00:00Z'}],
+      nextCursor:editorEnvelopeId,
+    }}});
+  });
+  await page.getByRole('button',{name:'Avtal',exact:true}).click();
+  const search = page.getByLabel('Namn, företag, organisationsnummer eller e-post');
+  await search.fill('Första');
+  await page.getByRole('button',{name:'Sök signerade avtal',exact:true}).click();
+  await expect(page.getByText('Befintligt resultat',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Visa fler signerade avtal'}).click();
+  await expect(page.locator('.signed-search').getByRole('alert')).toBeVisible();
+  await expect(page.getByText('Resultat för ”Första”')).toBeVisible();
+  await expect(page.getByText('Befintligt resultat',{exact:true})).toBeVisible();
+  await search.fill('Fel');
+  await page.getByRole('button',{name:'Sök signerade avtal',exact:true}).click();
+  await expect(page.locator('.signed-search').getByRole('alert')).toBeVisible();
+  await expect(page.getByText('Befintligt resultat',{exact:true})).toHaveCount(0);
+  await expect(page.getByText('Resultat för ”Första”')).toHaveCount(0);
 });
