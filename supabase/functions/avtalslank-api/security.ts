@@ -37,12 +37,23 @@ export async function securityRoute(req: Request, path: string, db: SupabaseClie
     if (path === '/v1/security/keys') {
         if (req.method === 'GET')
             return { data: await rpc(db, 'al_manage_keys', { p_actor: identity.actor, p_org: org, p_action: 'list' }) };
-        if (req.method !== 'POST' || !['create', 'rotate', 'revoke_all'].includes(String(body.action)))
+        if (req.method !== 'POST' || !['create', 'rotate', 'stage_rotation', 'confirm_rotation', 'revoke_all'].includes(String(body.action)))
             throw Error('INVALID_BODY');
         if (body.action === 'revoke_all')
             return { data: await rpc(db, 'al_manage_keys', { p_actor: identity.actor, p_org: org, p_action: 'revoke_all' }) };
+        if (body.action === 'confirm_rotation') {
+            return { data: await rpc(db, 'al_plan_api_key_rotation', {
+                p_actor: identity.actor, p_org: org, p_action: 'confirm', p_payload: { id: uuid(body.id) },
+            }) };
+        }
         const raw = 'al_live_' + randomToken();
         let payload: Record<string, unknown> = { prefix: raw.slice(0, 16), tokenHash: await sha256Hex(raw) };
+        if (body.action === 'stage_rotation') {
+            const data = await rpc(db, 'al_plan_api_key_rotation', {
+                p_actor: identity.actor, p_org: org, p_action: 'stage', p_payload: { ...payload, id: uuid(body.id) },
+            });
+            return { data: { ...data, key: raw } };
+        }
         if (body.action === 'rotate')
             payload.id = uuid(body.id);
         else {
