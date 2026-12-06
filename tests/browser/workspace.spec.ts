@@ -541,6 +541,38 @@ test("public recipient: document review and explicit approval, no account requir
     fullPage: true,
   });
 });
+test("recipient retries an uncertain decline as the same decline", async ({ page }) => {
+  const decisions: unknown[] = [];
+  await page.route("**/functions/v1/avtalslank-api/v1/signer/**", async route => {
+    const headers = {
+      "access-control-allow-origin": "*",
+      "access-control-allow-headers": "content-type",
+    };
+    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    if (new URL(route.request().url()).pathname.endsWith("/decide")) {
+      decisions.push(route.request().postDataJSON().decision);
+      if (decisions.length === 1) return route.fulfill({ status: 503, headers, json: { error: { code: "REQUEST_FAILED" } } });
+      return route.fulfill({ headers, json: { data: { status: "declined", envelopeStatus: "declined" } } });
+    }
+    return route.fulfill({ headers, json: { data: {
+      title: "Testavtal", status: "sent", snapshotHash: "a".repeat(64), expiresAt: "2099-01-01T00:00:00Z",
+      recipient: { name: "Testperson", status: "pending" }, documents: [], fields: [],
+    } } });
+  });
+
+  await page.goto("/s/#token=" + "f".repeat(64));
+  await page.getByRole("button", { name: "Neka avtalet", exact: true }).click();
+  await page.getByLabel("Orsak (valfritt)").fill("Exempelorsak");
+  await page.getByRole("button", { name: "Bekräfta att jag nekar avtalet" }).click();
+  await expect(page.getByLabel("Orsak (valfritt)")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Godkänn avtal", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Försök registrera nekandet igen" }).click();
+  await expect(page.getByRole("heading", { name: "Du har nekat avtalet.", exact: true })).toBeVisible();
+  expect(decisions).toHaveLength(2);
+  expect(decisions[0]).toMatchObject({ intent: "decline", reason: "Exempelorsak" });
+  expect(decisions[1]).toEqual(decisions[0]);
+});
+
 test("recipient cannot approve before predecessor; link errors do not reveal agreement", async ({
   page,
 }) => {
