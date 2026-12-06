@@ -275,6 +275,15 @@ function App() {
       setBusy(false);
     }
   }
+  function navigateWorkspace(nextView: string) {
+    if (draftDirty && !confirm("Du har osparade ändringar. Vill du lämna utkastet?")) return;
+    setDraftDirty(false);
+    setView(nextView);
+    setCreating(false);
+    setSelected(null);
+    setMobileMenu(false);
+  }
+
   const nav = [
     ["overview", "Översikt", LayoutDashboard],
     ["agreements", "Avtal", FileText],
@@ -332,12 +341,7 @@ function App() {
               key={id}
               aria-label={label}
               className={view === id ? "active" : ""}
-              onClick={() => {
-                if(draftDirty&&!confirm('Du har osparade ändringar. Vill du lämna utkastet?'))return;
-                setDraftDirty(false);setView(id);setCreating(false);
-                setSelected(null);
-                setMobileMenu(false);
-              }}
+              onClick={() => navigateWorkspace(id)}
             >
               <Icon size={19} />
               {label}
@@ -356,7 +360,7 @@ function App() {
               Kontakta oss <ArrowUpRight size={14} />
             </a>
           </div>
-          <button className="profile" onClick={() => {if(draftDirty&&!confirm("Du har osparade ändringar. Vill du logga ut?"))return;supabase.auth.signOut();}}>
+          <button className="profile" onClick={() => navigateWorkspace("settings")}>
             <span className="user-avatar">
               {session.user.email?.slice(0, 1).toUpperCase()}
             </span>
@@ -364,7 +368,15 @@ function App() {
               <strong>Mitt konto</strong>
               <small>{session.user.email}</small>
             </span>
-            <LogOut size={16} />
+          </button>
+          <button type="button" className="secondary" onClick={() => {
+            if (draftDirty && !confirm("Du har osparade ändringar. Vill du logga ut?")) return;
+            void action(async () => {
+              const { error } = await supabase.auth.signOut({ scope: "local" });
+              if (error) throw error;
+            });
+          }}>
+            <LogOut size={16} aria-hidden="true" /> Logga ut
           </button>
         </div>
       </aside>
