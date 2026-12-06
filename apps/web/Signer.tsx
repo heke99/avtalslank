@@ -1,8 +1,9 @@
+import { PdfFieldPage, type PageGeometry } from "./PdfFieldPage";
 import { signedDocumentName } from "../../packages/signing/src/download-name";
 import {signingDecisionFits} from "../../packages/signing/src/decision";
 import { normalizePersonalNumber } from "../../packages/signing/src/identity";
-import React, { useEffect, useRef, useState } from "react";
-import { apiUrl, friendlyError } from "./client";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { apiUrl, friendlyError, startEvidenceDownload } from "./client";
 import { sha256Hex } from "../../packages/crypto/src/hash.ts";
 type Field = {
   id: string;
@@ -21,9 +22,10 @@ type SignerData = {
   senderName?: string | null;
   downloadUntil?: string | null;
   waiting: boolean;
+  finalizationFailed?: boolean;
   recipient: { id: string; name: string; method: string; status: string };
   fields: Field[];
-  documents: Array<{ id: string; name: string; sha256: string }>;
+  documents: Array<{ id: string; name: string; sha256: string; page_count?: number }>;
 };
 export default function Signer() {
   const token = useRef(
@@ -39,11 +41,18 @@ export default function Signer() {
     [consent, setConsent] = useState(false),
     [reason, setReason] = useState(""),
     [declining, setDeclining] = useState(false),
-    [preview, setPreview] = useState<{ id: string; url: string; name: string } | null>(null),
+    [preview, setPreview] = useState<{ id: string; url: string; name: string; blob: Blob } | null>(null),
     [downloadError, setDownloadError] = useState<{ id: string; message: string } | null>(null),
     [openingDocument, setOpeningDocument] = useState<string | null>(null),
     [documentError, setDocumentError] = useState<{ id: string; message: string } | null>(null),
-    [seen, setSeen] = useState<string[]>([]);
+    [reviewed, setReviewed] = useState<Record<string, "rendered" | "downloaded">>({}),
+    [previewPage, setPreviewPage] = useState(0);
+  const seen = Object.keys(reviewed);
+  const previewId = preview?.id;
+  const onPreviewRendered = useCallback((geometry: PageGeometry | undefined) => {
+    if (!geometry || !previewId) return;
+    setReviewed(current => current[previewId] === "rendered" ? current : { ...current, [previewId]: "rendered" });
+  }, [previewId]);
   const [signedName,setSignedName]=useState(""),[personalNumber,setPersonalNumber]=useState("");
   const [identityError, setIdentityError] = useState<"name" | "number" | null>(null);
   const nameInput = useRef<HTMLInputElement>(null);
@@ -148,8 +157,8 @@ export default function Signer() {
         }
       }
       previewOpener.current = opener;
-      setPreview({ id: doc.id, url: URL.createObjectURL(blob), name: doc.name });
-      setSeen(current => current.includes(doc.id) ? current : [...current, doc.id]);
+      setPreviewPage(0);
+      setPreview({ id: doc.id, url: URL.createObjectURL(blob), name: doc.name, blob });
     } catch (e) {
       setDocumentError({ id: doc.id, message: friendlyError((e as Error).message) });
     } finally {
@@ -223,11 +232,16 @@ export default function Signer() {
     setBusy(true);
     setDownloadError(null);
     try {
-      const r = await request(documentId === "evidence" ? "evidence" : "final", { documentId });
+      if (documentId === "evidence") {
+        const response = await request("evidence", { transfer: "direct" });
+        startEvidenceDownload((await response.json()).data.url);
+        return;
+      }
+      const r = await request("final", { documentId });
       const url = URL.createObjectURL(await r.blob());
       const a = document.createElement("a");
       a.href = url;
-      a.download = documentId === "evidence" ? "bevisarkiv.zip" : signedDocumentName(documentId, data?.documents ?? []);
+      a.download = signedDocumentName(documentId, data?.documents ?? []);
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
@@ -331,7 +345,11 @@ export default function Signer() {
                   {data.recipient.status === "signed" && data.status === "completed" &&
                     <p>Slutdokumentet är klart att hämta ovan.</p>}
                   {data.recipient.status === "signed" && data.status === "finalizing" &&
-                    <p>Slutdokumentet framställs.</p>}
+                    <p>{data.finalizationFailed
+                      ? "Slutdokumentet kunde inte framställas. Ditt godkännande finns kvar. Avsändaren kan starta om framställningen."
+                      : "Slutdokumentet framställs."}</p>}
+                  {data.recipient.status === "signed" && data.status === "declined" &&
+                    <p>En annan mottagare har nekat avtalet och signeringen har avslutats.</p>}
                   {data.recipient.status === "signed" && ["sent", "in_progress"].includes(data.status) &&
                     <p>Vi inväntar övriga mottagare.</p>}
                 </div>
@@ -348,7 +366,7 @@ export default function Signer() {
                       <span className="grow">
                         <strong>{doc.name}</strong>
                         <small>
-                          {seen.includes(doc.id) ? "Öppnat" : "Ej öppnat"}
+                          {reviewed[doc.id] === "rendered" ? "Öppnat" : reviewed[doc.id] === "downloaded" ? "Hämtat för läsning" : "Ej öppnat"}
                         </small>
                         {documentError?.id === doc.id && <small role="alert">{doc.name}: {documentError.message}</small>}
                       </span>
@@ -367,8 +385,16 @@ export default function Signer() {
                           onClick={() => { setPreview(null); previewOpener.current?.focus(); }}>
                           Stäng förhandsvisning av {preview.name}
                         </button>
-                        <iframe title={preview.name} src={preview.url} />
-                        <a href={preview.url} download={preview.name}>Hämta {preview.name}</a>
+                        {(doc.page_count ?? 1) > 1 && <label>
+                          Sida
+                          <select value={previewPage} onChange={event => setPreviewPage(Number(event.target.value))}>
+                            {Array.from({ length: doc.page_count ?? 1 }, (_, idx) => <option key={idx} value={idx}>{idx + 1}</option>)}
+                          </select>
+                        </label>}
+                        <PdfFieldPage source={preview.blob} page={previewPage} onRendered={onPreviewRendered} />
+                        <a href={preview.url} download={preview.name} onClick={() =>
+                          setReviewed(current => current[doc.id] ? current : { ...current, [doc.id]: "downloaded" })
+                        }>Hämta {preview.name}</a>
                       </div>
                     )}
                     </React.Fragment>
@@ -431,7 +457,7 @@ export default function Signer() {
                     </p>
                     {seen.length !== data.documents.length && (
                       <p role="status">
-                        {seen.length} av {data.documents.length} dokument öppnade.
+                        {seen.length} av {data.documents.length} dokument visade eller hämtade.
                         Öppna: {data.documents.filter(doc => !seen.includes(doc.id)).map(doc => doc.name).join(", ")}.
                       </p>
                     )}
