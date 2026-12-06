@@ -32,6 +32,7 @@ type Activity = {
   kind: string;
   created_at: string;
   actor_id: string | null;
+  envelope_id?: string | null;
   metadata: unknown;
 };
 export function downloadJson(name: string, data: unknown) {
@@ -330,11 +331,10 @@ export function ContactPicker({
   action,
 }: {
   orgId: string;
-  onPick: (c: Contact, method: SigningMethod) => Promise<void>;
+  onPick: (c: Contact) => void;
   action: Action;
 }) {
-  const [contacts, setContacts] = useState<Contact[]>([]),
-    [method, setMethod] = useState<SigningMethod>("bankid");
+  const [contacts, setContacts] = useState<Contact[]>([]);
   useEffect(() => {
     let active = true;
     action(async () => {
@@ -355,26 +355,13 @@ export function ContactPicker({
   return (
     <div className="two-columns">
       <label>
-        Signeringsmetod för sparad kontakt
-        <select
-          value={method}
-          onChange={(e) => setMethod(e.target.value as SigningMethod)}
-        >
-          {Object.entries(methodLabels).map(([k, v]) => (
-            <option key={k} value={k}>
-              {v}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Lägg till sparad kontakt
+        Fyll i från sparad kontakt
         <select
           defaultValue=""
           onChange={(e) => {
             const c = contacts.find((c) => c.id === e.target.value);
             e.target.value = "";
-            if (c) action(() => onPick(c, method));
+            if (c) onPick(c);
           }}
         >
           <option value="">Välj kontakt</option>
@@ -394,10 +381,12 @@ export function WorkspaceOperations({
   action,
   busy,
   onOrganizationSaved,
+  agreementTitles,
 }: {
   orgId: string;
   action: Action;
   busy: boolean;
+  agreementTitles: ReadonlyMap<string, string>;
   onOrganizationSaved: (org: WorkspaceOrganization) => void;
 }) {
   const [tab, setTab] = useState("contacts"),
@@ -472,7 +461,10 @@ export function WorkspaceOperations({
     if (id === "activity" && !activityLoaded && !busy) void action(() => activity());
   }
   const visibleContacts=contacts.filter(c=>c.archived===showArchived&&[c.name,c.email,c.company].join(' ').toLocaleLowerCase('sv').includes(search.trim().toLocaleLowerCase('sv')));
-  const visibleEvents=events.filter(e=>(activityLabel(e.kind)+' '+e.kind).toLocaleLowerCase('sv').includes(activitySearch.trim().toLocaleLowerCase('sv')));
+  const visibleEvents = events.filter(event => [
+    activityLabel(event.kind), event.kind, event.envelope_id,
+    event.envelope_id ? agreementTitles.get(event.envelope_id) : undefined,
+  ].join(" ").toLocaleLowerCase("sv").includes(activitySearch.trim().toLocaleLowerCase("sv")));
   return (
     <section className="operations">
       <div className="section-heading">
@@ -793,7 +785,10 @@ export function WorkspaceOperations({
           </div>
           {visibleEvents.map((e) => (
             <div className="list-row" key={e.id}>
-              <strong className="grow">{activityLabel(e.kind)}</strong>
+              <div className="grow">
+                <strong>{activityLabel(e.kind)}</strong>
+                {e.envelope_id && <small>{agreementTitles.get(e.envelope_id) ?? "Avtal"} · Referens {e.envelope_id}</small>}
+              </div>
               <time>
                 {new Date(e.created_at).toLocaleString("sv-SE", {
                   timeZone: "Europe/Stockholm",
