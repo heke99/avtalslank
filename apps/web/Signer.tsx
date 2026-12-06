@@ -162,6 +162,19 @@ export default function Signer() {
       const r = await response.json();
       setData({...data,recipient:{...data.recipient,status:r.data.status},status:r.data.envelopeStatus??data.status});
     } catch (e) {
+      if (e instanceof Error && e.message === "LINK_ALREADY_USED") {
+        try {
+          const response = await request("view");
+          const latest = (await response.json()).data as SignerData;
+          if (latest.recipient.status !== "pending") {
+            decision.current = null;
+            setData(latest);
+            return;
+          }
+        } catch {
+          // Keep the original error if the refreshed status is unavailable.
+        }
+      }
       if (
         (e as { httpStatus?: number }).httpStatus &&
         (e as { httpStatus: number }).httpStatus < 500
