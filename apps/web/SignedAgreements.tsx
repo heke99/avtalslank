@@ -36,7 +36,7 @@ function ReviewedAgreement({ review }: { review: ReviewSummary }) {
   </section>;
 }
 function VersionPriceReview({orgId,envelopeId,generation,documentIds,recipientIds,onAccept,autoLoad}:PriceReviewProps){
- const [quote,setQuote]=useState<{hash:string;documents:number;signers:number;unitOre:number;totalOre:number;complimentary?:boolean;review?:ReviewSummary}|null>(null);
+ const [quote,setQuote]=useState<{hash:string;documents:number;signers:number;unitOre:number;totalOre:number;includedDocuments?:number;includedDocumentUnitOre?:number;complimentary?:boolean;review?:ReviewSummary}|null>(null);
  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
  const request=React.useRef(0);
  async function load(){
@@ -68,7 +68,7 @@ function VersionPriceReview({orgId,envelopeId,generation,documentIds,recipientId
   <h3>Kostnad för signering</h3>
   {error&&<p role="alert">{error}</p>}
   <button type="button" className="secondary" disabled={busy||!autoLoad} onClick={()=>void load()}>Hämta aktuellt signeringspris</button>
-  {quote&&<>{quote.review && <ReviewedAgreement review={quote.review} />}<p>{quote.documents} PDF · {quote.signers} signerare · {(quote.unitOre/100).toFixed(2)} kr per PDF. Totalt {(quote.totalOre/100).toFixed(2)} kr exkl. moms.</p>
+  {quote&&<>{quote.review && <ReviewedAgreement review={quote.review} />}<p>{quote.documents} PDF · {quote.signers} signerare{quote.includedDocuments ? <> · {quote.includedDocuments} ingår i paketet{Boolean(quote.includedDocumentUnitOre) && <> med {(quote.includedDocumentUnitOre!/100).toFixed(2)} kr för extra signerare per inkluderad PDF</>}{quote.documents > quote.includedDocuments && <> · {(quote.unitOre/100).toFixed(2)} kr per övrig PDF</>}</> : <> · {(quote.unitOre/100).toFixed(2)} kr per PDF</>}. Totalt {(quote.totalOre/100).toFixed(2)} kr exkl. moms.</p>
   <p>Kostnaden registreras först när alla har signerat och dokumentet är färdigställt.</p>
   <label><input type="checkbox" key={quote.hash} onChange={e=>onAccept(e.target.checked?quote.hash:'')}/>Jag godkänner priset för detta utskick</label></>}
  </section>;

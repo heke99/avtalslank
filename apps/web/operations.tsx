@@ -2,6 +2,7 @@ import { envelopeApi } from "./SigningPreparation";
 import {bounded} from './deadline';
 import {ContactTransfer} from "./ContactTransfer";
 import {TeamInvitations} from "./AccountOperations";
+import {AgreementSupportGrants} from "./AgreementSupport";
 import {activityLabel} from "../../packages/domain/src/activity";
 import React, { useEffect, useRef, useState } from "react";
 import { supabase, rpc, displayError } from "./client";
@@ -806,6 +807,7 @@ export function WorkspaceOperations({
           </button>
         </form>
       )}
+      {tab === "profile" && org && role === "owner" && <AgreementSupportGrants key={orgId} organizationId={orgId}/> }
       {tab === "activity" && (
         <>
           <label>Sök i visade händelser<input value={activitySearch} onChange={e=>setActivitySearch(e.target.value)} type="search"/></label>

@@ -3,7 +3,7 @@
   "info": {
     "title": "Avtalslänk API",
     "version": "0.9.0",
-    "description": "Standalone organization workspace and connected email approval workflow. Sending requires enabled capability, live worker heartbeat and a dedicated shared signing key. BankID/Freja/drawn signing and payment checkout are disabled. Legacy API-key mutations use Idempotency-Key; connected operations use explicit document IDs, generation checks and unique signing-case/recipient decisions. User tokens require organizationId. User routes require a verified Supabase session and enforce account and organization permissions. Team endpoints accept user tokens only. Invitations expire in seven days; tokens are returned once for manual sharing. Reminders use existing links and require accepted previous invitation, 30 minute cooldown, maximum three. Billing remains disabled. User-only account controls register versioned terms acceptance, commercial plan interest (no billing), bounded API-key lifecycle and disabled-webhook secret rotation. API-key expiry is checked before cached responses. New credential secrets are returned only once; mutations are never automatically retried. Signer approval now requires self-declared full name and a twelve-digit Swedish personal number (calendar and checksum validation only). Server records approval time, signing hash and an explicitly unverified forwarded IP observation when available. New final archives include checksums.sha256 and are verified before publishing. Completion messages are transactional, idempotent and do not attach personal documents. Company and personal registration are user-only. Signup descriptors are captured privately before auth metadata is stored. Only verified email can complete a profile; existing company association requires active membership. Personal numbers are masked in profile responses and never grant identity verification. All customer API keys now require a non-suspended, unexpired, paid subscription entitlement. PAYMENT_REQUIRED returns HTTP 402 before dispatch and is enforced in database entry points, including cached retries. Subscription rights are manually recorded against a confirmed payment reference by authorized platform administrators. No payment provider is connected; per-document/hybrid charging remains disabled pending credit reservations. Supabase user sessions for the web app are separate from customer integration API keys. Send with priceHash from GET quote after reviewing the agreement and accepting any cost. A changed review or price requires a fresh quote, including for complimentary signing. HTTP 503 with SIGNING_WORKER_NOT_READY indicates temporary signing unavailability. New finalizations record one immutable internal cost per PDF using the frozen signer-count price; external payment jobs remain blocked until the provider is configured. Legacy completed agreements are never backcharged."
+    "description": "Standalone organization workspace and connected email approval workflow. Sending requires enabled capability, live worker heartbeat and a dedicated shared signing key. BankID/Freja/drawn signing and payment checkout are disabled. Legacy API-key mutations use Idempotency-Key; connected PDF uploads, field saves and sends also accept Idempotency-Key for scoped API keys. Without it these operations use explicit document IDs, generation checks and unique signing-case/recipient decisions. User tokens require organizationId. User routes require a verified Supabase session and enforce account and organization permissions. Team endpoints accept user tokens only. Invitations expire in seven days; tokens are returned once for manual sharing. Reminders use existing links and require accepted previous invitation, 30 minute cooldown, maximum three. Billing remains disabled. User-only account controls register versioned terms acceptance, commercial plan interest (no billing), bounded API-key lifecycle and disabled-webhook secret rotation. API-key expiry is checked before cached responses. New credential secrets are returned only once; mutations are never automatically retried. Signer approval now requires self-declared full name and a twelve-digit Swedish personal number (calendar and checksum validation only). Server records approval time, signing hash and an explicitly unverified forwarded IP observation when available. New final archives include checksums.sha256 and are verified before publishing. Completion messages are transactional, idempotent and do not attach personal documents. Company and personal registration are user-only. Signup descriptors are captured privately before auth metadata is stored. Only verified email can complete a profile; existing company association requires active membership. Personal numbers are masked in profile responses and never grant identity verification. All customer API keys now require a non-suspended, unexpired, paid subscription entitlement. PAYMENT_REQUIRED returns HTTP 402 before dispatch and is enforced in database entry points, including cached retries. Subscription rights are manually recorded against a confirmed payment reference by authorized platform administrators. No payment provider is connected; per-document/hybrid charging remains disabled pending credit reservations. Supabase user sessions for the web app are separate from customer integration API keys. Send with priceHash from GET quote after reviewing the agreement and accepting any cost. A changed review or price requires a fresh quote, including for complimentary signing. HTTP 503 with SIGNING_WORKER_NOT_READY indicates temporary signing unavailability. New finalizations record one immutable internal cost per PDF using the frozen signer-count price; external payment jobs remain blocked until the provider is configured. Legacy completed agreements are never backcharged."
   },
   "servers": [
     {
@@ -320,6 +320,17 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 120
+            },
+            "description": "Optional for scoped customer API keys. Retry with the same envelope, generation and priceHash. The original response is returned. Different content for the same key and operation returns HTTP 409 IDEMPOTENCY_CONFLICT."
           }
         ],
         "requestBody": {
@@ -1159,6 +1170,17 @@
               "type": "string",
               "maxLength": 120
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 120
+            },
+            "description": "Optional for scoped customer API keys. Retry with the same envelope, documentId, PDF name and bytes. The original response is returned. Different content for the same key and operation returns HTTP 409 IDEMPOTENCY_CONFLICT."
           }
         ],
         "requestBody": {
@@ -1205,6 +1227,17 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 120
+            },
+            "description": "Optional for scoped customer API keys. Retry with the same envelope, generation and fields. The original response is returned. Different content for the same key and operation returns HTTP 409 IDEMPOTENCY_CONFLICT."
           }
         ],
         "requestBody": {
@@ -2182,7 +2215,9 @@
           {
             "name": "Range",
             "in": "header",
-            "schema": { "type": "string" },
+            "schema": {
+              "type": "string"
+            },
             "example": "bytes=1048576-"
           }
         ],
@@ -2200,7 +2235,12 @@
                     "type": "string",
                     "pattern": "^[a-f0-9]{64}$"
                   },
-                  "transfer": { "type": "string", "enum": ["direct"] }
+                  "transfer": {
+                    "type": "string",
+                    "enum": [
+                      "direct"
+                    ]
+                  }
                 }
               }
             }
@@ -2216,10 +2256,19 @@
                   "properties": {
                     "data": {
                       "type": "object",
-                      "required": ["url", "sha256"],
+                      "required": [
+                        "url",
+                        "sha256"
+                      ],
                       "properties": {
-                        "url": { "type": "string", "format": "uri" },
-                        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+                        "url": {
+                          "type": "string",
+                          "format": "uri"
+                        },
+                        "sha256": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        }
                       }
                     }
                   }
@@ -2233,9 +2282,15 @@
               }
             }
           },
-          "206": { "description": "Partial evidence archive, with Content-Range" },
-          "416": { "description": "Invalid or unsatisfiable byte range" },
-          "401": { "description": "Invalid or expired recipient link" },
+          "206": {
+            "description": "Partial evidence archive, with Content-Range"
+          },
+          "416": {
+            "description": "Invalid or unsatisfiable byte range"
+          },
+          "401": {
+            "description": "Invalid or expired recipient link"
+          },
           "400": {
             "description": "Case incomplete, link revoked, expired or recipient not signed"
           }
@@ -2352,7 +2407,7 @@
         "summary": "Get the current review, server-calculated price and acceptance hash",
         "responses": {
           "200": {
-            "description": "Tariff, PDF and signer counts, unitOre, totalOre and hash in SEK excluding VAT. Drafts also return review with title, message, expiry in days, signing order, documents, recipients and fields. Resend the hash unchanged as priceHash; refresh it if review or price changes."
+            "description": "Tariff, PDF and signer counts, unitOre, totalOre and hash in SEK excluding VAT. A package allowance can add includedDocuments, includedDocumentIds, includedDocumentUnitOre, quotaPeriodStart and quotaPeriodEnd. The end date is exclusive and periods use Stockholm calendar time. Drafts also return review with title, message, expiry in days, signing order, documents, recipients and fields. Resend the hash unchanged as priceHash; refresh it if review or price changes."
           }
         }
       }
@@ -2440,6 +2495,257 @@
           },
           "409": {
             "description": "VERSION_CONFLICT"
+          }
+        }
+      }
+    },
+    "/v1/pdf-templates/{id}/source": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "description": "Client-generated UUID for the immutable source PDF."
+        }
+      ],
+      "post": {
+        "summary": "Upload a private source PDF for scanning",
+        "description": "Requires templates:write. Same ID and bytes resume an interrupted upload. Accepts up to 10 MiB. Poll source status before saving the template fields.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/pdf": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authorized result."
+          },
+          "400": {
+            "description": "Invalid request or source PDF awaiting a scan."
+          },
+          "401": {
+            "description": "Invalid integration key."
+          },
+          "402": {
+            "description": "A paid API entitlement is required."
+          },
+          "403": {
+            "description": "The key lacks a required scope."
+          },
+          "409": {
+            "description": "A template version, upload or request reference conflicts."
+          }
+        }
+      },
+      "get": {
+        "summary": "Read the source PDF scan status",
+        "description": "Requires templates:write. Returns data.status: pending, running, ready, rejected or failed. The verified page count is returned when available.",
+        "responses": {
+          "200": {
+            "description": "Authorized result."
+          },
+          "400": {
+            "description": "Invalid request or source PDF awaiting a scan."
+          },
+          "401": {
+            "description": "Invalid integration key."
+          },
+          "402": {
+            "description": "A paid API entitlement is required."
+          },
+          "403": {
+            "description": "The key lacks a required scope."
+          },
+          "409": {
+            "description": "A template version, upload or request reference conflicts."
+          }
+        }
+      }
+    },
+    "/v1/pdf-templates/{id}/template": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "description": "Source UUID used when uploading the source PDF."
+        }
+      ],
+      "post": {
+        "summary": "Save fields against the scanned source",
+        "description": "Requires templates:write. Supply a name and a list of sender text or date fields (recipientRole: Avsändare). Pass templateId and version together when updating an existing template. Identical retries return the saved version.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "fields"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 160
+                  },
+                  "fields": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "label",
+                        "recipientRole",
+                        "type",
+                        "required",
+                        "page",
+                        "x",
+                        "y",
+                        "width",
+                        "height"
+                      ]
+                    }
+                  },
+                  "templateId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authorized result."
+          },
+          "400": {
+            "description": "Invalid request or source PDF awaiting a scan."
+          },
+          "401": {
+            "description": "Invalid integration key."
+          },
+          "402": {
+            "description": "A paid API entitlement is required."
+          },
+          "403": {
+            "description": "The key lacks a required scope."
+          },
+          "409": {
+            "description": "A template version, upload or request reference conflicts."
+          }
+        }
+      }
+    },
+    "/v1/pdf-templates/{id}/draft": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "description": "Saved template UUID, separate from the source UUID."
+        }
+      ],
+      "post": {
+        "summary": "Fill a specific PDF template version and create a draft",
+        "description": "Requires both templates:read and envelopes:write. The selected version must be current when first requested. The ready source and output are pinned for a pending retry for up to 24 hours. Exact retries return the same draft and registered PDF. The resulting document is scanned again as an agreement upload.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 120
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "version",
+                  "title",
+                  "values"
+                ],
+                "properties": {
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 160
+                  },
+                  "values": {
+                    "type": "object",
+                    "maxProperties": 200,
+                    "additionalProperties": {
+                      "type": "string",
+                      "maxLength": 500
+                    }
+                  }
+                }
+              },
+              "example": {
+                "version": 1,
+                "title": "Nytt kundavtal",
+                "values": {
+                  "namn": "Exempel AB"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authorized result."
+          },
+          "400": {
+            "description": "Invalid request or source PDF awaiting a scan."
+          },
+          "401": {
+            "description": "Invalid integration key."
+          },
+          "402": {
+            "description": "A paid API entitlement is required."
+          },
+          "403": {
+            "description": "The key lacks a required scope."
+          },
+          "409": {
+            "description": "A template version, upload or request reference conflicts."
           }
         }
       }

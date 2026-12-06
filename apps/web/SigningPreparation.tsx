@@ -399,6 +399,10 @@ export function DeliveryHistory({
               }[i.kind as "invitation"] ?? i.kind}
               {i.recipient_name && <small>Mottagare: {i.recipient_name}</small>}
               {i.provider_reference && <small>Leveransreferens: {i.provider_reference}</small>}
+              {i.provider_status === 'delivered' && <small>E-post mottagen av mottagarens e-postserver</small>}
+              {i.provider_status === 'bounced' && <small>E-post studsade</small>}
+              {i.provider_status === 'delayed' && <small>E-postleverans fördröjd</small>}
+              {i.provider_status === 'failed' && <small>E-postleverans misslyckades hos leverantören</small>}
               {i.retry_at && <small>Nästa försök: {new Date(i.retry_at).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" })} (svensk tid)</small>}
 
             </span>

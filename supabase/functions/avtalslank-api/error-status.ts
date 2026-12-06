@@ -12,9 +12,11 @@ export function apiErrorStatus(code: string): number {
               "IDEMPOTENCY_CONFLICT",
               "LINK_ALREADY_USED",
               "ALREADY_EXISTS",
+              "PACKAGE_USER_LIMIT",
+              "TEMPLATE_DRAFT_EXPIRED",
             ].includes(code)
           ? 409
-          : code === "ENVELOPE_NOT_FOUND"
+          : ["ENVELOPE_NOT_FOUND","TEMPLATE_NOT_FOUND"].includes(code)
             ? 404
             : code.endsWith("NOT_CONFIGURED") ||
                 code === "SIGNING_METHOD_NOT_READY"

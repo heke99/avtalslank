@@ -352,7 +352,7 @@ export async function finalPdf(
 ) {
   if ((await sha256Hex(original)) !== digest.parse(expectedHash))
     throw Error("ORIGINAL_CHANGED");
-  const pdf = await PDFDocument.load(original);
+  const pdf = await PDFDocument.load(original, {updateMetadata:false});
   assertUnsignedPdf(pdf);
   pdf.getForm().flatten();
   const font = await pdf.embedFont(StandardFonts.Helvetica);

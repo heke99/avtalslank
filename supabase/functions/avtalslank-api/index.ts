@@ -3,6 +3,8 @@ import {contactsRoute} from "./contacts.ts";
 import {securityRoute} from "./security.ts";
 import {queryRoute} from "./query.ts";
 import {operationsRoute} from "./operations.ts";
+import {pdfTemplateRoute} from "./pdf-templates.ts";
+import {maxSignerDecisionRequestBytes} from "../../../packages/signing/src/decision.ts";
 import { connectedRoute, publicSigning, boundedBytes } from "./connected.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.110.7";
 import { sha256Hex } from "../../../packages/crypto/src/hash.ts";
@@ -54,7 +56,7 @@ const safeCodes = new Set(["DOCUMENT_TARIFF_REQUIRED","PRICE_CHANGED","DOCUMENT_
   "WEBHOOK_NOT_FOUND",
   "WEBHOOK_URL_IMMUTABLE",
   "DOCUMENT_TOTAL_LIMIT",
-  "INVALID_INVITATION", "INVITATION_NOT_FOUND", "INVITATION_LIMIT", "ALREADY_MEMBER", "LAST_OWNER", "OWNER_REQUIRED", "RECIPIENT_NOT_PENDING", "DELIVERY_PENDING", "DELIVERY_RECONCILIATION_REQUIRED", "REMINDER_LIMIT", "REMINDER_COOLDOWN",
+  "INVALID_INVITATION", "INVITATION_NOT_FOUND", "INVITATION_LIMIT", "PACKAGE_USER_LIMIT", "ALREADY_MEMBER", "LAST_OWNER", "OWNER_REQUIRED", "RECIPIENT_NOT_PENDING", "DELIVERY_PENDING", "DELIVERY_RECONCILIATION_REQUIRED", "REMINDER_LIMIT", "REMINDER_COOLDOWN",
   "MFA_REQUIRED",
   "INVALID_QUERY", "INVALID_CURSOR",
   "KEY_NOT_ACTIVE", "KEY_ROTATION_PENDING", "KEY_ROTATION_NOT_FOUND", "INVALID_KEY_EXPIRY", "INVALID_PLAN", "EMAIL_VERIFICATION_REQUIRED", "TERMS_REQUIRED", "LEGAL_VERSION_CHANGED", "WEBHOOK_MUST_BE_DISABLED", "WEBHOOK_DELIVERIES_PENDING",
@@ -79,6 +81,9 @@ const safeCodes = new Set(["DOCUMENT_TARIFF_REQUIRED","PRICE_CHANGED","DOCUMENT_
   "DOCUMENT_LOCKED",
   "DOCUMENT_REQUIRED",
   "DOCUMENT_SCAN_REQUIRED",
+  "TEMPLATE_NOT_FOUND",
+  "INVALID_TEMPLATE_LAYOUT",
+  "TEMPLATE_DRAFT_EXPIRED",
   "RECIPIENT_REQUIRED",
   "SIGNING_METHOD_NOT_READY",
   "SIGNING_DELIVERY_NOT_CONFIGURED",
@@ -156,9 +161,8 @@ Deno.serve(async (req: Request) => {
       req.method === "POST" &&
       req.headers.get("content-type")?.split(";")[0] !== "application/pdf"
     ) {
-      const raw = new TextDecoder().decode(await boundedBytes(req, 65536));
-      if (raw.length > 65536)
-        return response({ error: { code: "BODY_TOO_LARGE", requestId } }, 413);
+      const maxBody = /^\/v1\/pdf-templates\/[a-f0-9-]+\/draft$/i.test(path) ? maxSignerDecisionRequestBytes : 65536;
+      const raw = new TextDecoder().decode(await boundedBytes(req, maxBody));
       body = JSON.parse(raw || "{}");
       if (!body || Array.isArray(body) || typeof body !== "object")
         throw new Error("INVALID_BODY");
@@ -169,6 +173,8 @@ Deno.serve(async (req: Request) => {
     if(contactResult)return response(contactResult);
     const opResult=await operationsRoute(req,path,service,{actor:verifiedActor,keyHash:isApi?await sha256Hex(token):null,organizationId:isApi?null:(body.organizationId??new URL(req.url).searchParams.get('organizationId')) as string|null},body);
     if(opResult)return response(opResult);
+    const pdfTemplateResult = await pdfTemplateRoute(req,path,service,isApi ? await sha256Hex(token) : null,body);
+    if(pdfTemplateResult)return response(pdfTemplateResult);
     const connected = await connectedRoute(
       req,
       path,

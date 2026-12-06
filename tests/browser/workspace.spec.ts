@@ -2589,11 +2589,14 @@ test("delivery history distinguishes recipients, provider references and pending
     updated_at: "2026-12-03T10:00:00Z",
   }]);
   await page.route("**/v1/envelopes/*/deliveries?**", route => route.fulfill({ json: { data: [
-    { id: "one", kind: "invitation", status: "accepted", recipient_name: "Mottagare A", provider_reference: "provider-ref-123" },
+    { id: "one", kind: "invitation", status: "accepted", recipient_name: "Mottagare A", provider_reference: "provider-ref-123", provider_status:"delivered" },
     { id: "two", kind: "invitation", status: "pending", recipient_name: "Mottagare B", retry_at: "2026-12-03T16:00:00Z" },
+    { id: "three", kind: "invitation", status: "accepted", recipient_name: "Mottagare C", provider_status:"bounced" },
   ] } }));
   await page.getByRole("button", { name: "Öppna Leveransdetaljer" }).click();
   await expect(page.locator(".list-row").filter({ hasText: "Mottagare A" })).toContainText("provider-ref-123");
+  await expect(page.locator(".list-row").filter({ hasText: "Mottagare A" })).toContainText("mottagarens e-postserver");
+  await expect(page.locator(".list-row").filter({ hasText: "Mottagare C" })).toContainText("E-post studsade");
   await expect(page.locator(".list-row").filter({ hasText: "Mottagare B" })).toContainText("Nästa försök: 2026-12-03 17:00:00");
 });
 
@@ -2864,4 +2867,40 @@ test('failed new signed search clears prior rows while a failed next page preser
   await expect(page.locator('.signed-search').getByRole('alert')).toBeVisible();
   await expect(page.getByText('Befintligt resultat',{exact:true})).toHaveCount(0);
   await expect(page.getByText('Resultat för ”Första”')).toHaveCount(0);
+});
+
+test('workspace owner grants and revokes case access to exactly one agreement', async ({page}) => {
+  await workspace(page);
+  const grantId = "98919161-8ac1-4d02-92c7-a1ab16c41cc4";
+  const staff = "b9de5877-37b4-4bd6-b89f-aad73ba3907a";
+  const expires = "2099-12-06T22:00:00Z";
+  const changes: string[] = [];
+  let active: boolean|null = null;
+  await page.route("**/rest/v1/rpc/al_manage_agreement_support", route => {
+    const body = route.request().postDataJSON();
+    expect(body.p_org).toBe(org);
+    changes.push(body.p_action);
+    if(body.p_action==="grant"){
+      expect(body).toMatchObject({p_envelope:editorEnvelopeId,p_support_user:staff,p_case:"CASE-304"});
+      active=true;
+    }
+    if(body.p_action==="revoke"){
+      expect(body.p_grant).toBe(grantId);
+      active=false;
+    }
+    return route.fulfill({ json:body.p_action==="list" ? active===null ? []
+      : [{id:grantId,envelope_id:editorEnvelopeId,case_reference:"CASE-304",expires_at:expires,revoked_at:active?null:expires}]
+      : {id:grantId,expiresAt:expires} });
+  });
+  await page.getByRole("button",{name:"Företag & team"}).click();
+  await page.getByRole("tab",{name:"Företagsprofil"}).click();
+  await page.getByText("Supportåtkomst till avtal",{exact:true}).click();
+  await page.getByLabel("Ärendereferens").fill("CASE-304");
+  await page.getByLabel("Avtals-ID",{exact:true}).fill(editorEnvelopeId);
+  await page.getByLabel("Supportmedarbetarens användar-ID").fill(staff);
+  await page.getByRole("button",{name:"Ge tidsbegränsad åtkomst"}).click();
+  await expect(page.getByText("Åtkomst-ID "+grantId)).toBeVisible();
+  await page.getByRole("button",{name:"Återkalla supportåtkomst"}).click();
+  await expect(page.getByText("Supportåtkomsten har återkallats.")).toBeVisible();
+  expect(changes).toEqual(["grant","list","revoke","list"]);
 });

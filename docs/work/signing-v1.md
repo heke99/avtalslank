@@ -272,3 +272,16 @@ De fem migrationsfilerna tillämpas före ny webb, Edge och worker. Dokumentkont
 | AL-09, AL-15, AL-45 | Nya sökord skiljs från tidigare träffar, bevarade nästa-sida-träffar behåller söketiketten och superadmin stannar på samma företagssida efter en ändring. Aktivitetsloggen får avtalsnamnet från den avgränsade databassidan även för äldre avtal. |
 
 Tillämpa de fyra migreringarna före webb och worker. Webbläsarprov använder syntetiska arbetsytor och leverantörssvar.
+
+### Femtonde omgången
+
+| Fynd | Rättning och prov |
+| --- | --- |
+| 3DEC-13 | API-nycklar kan binda uppladdning, fältsparning och utskick till ett oförändrat anrop. Samma begäran returnerar tidigare utfall och ändrat innehåll med samma nyckel avvisas. PostgreSQL-provet kör de riktiga HTTP-adaptrarna, två PDF-uppladdningar och utskick med syntetisk mejltransport. |
+| 3DEC-42 | API:t kan ladda upp en privat PDF, följa källskanningen, spara mallfält och skapa ett utkast från angiven version. Klientprovet simulerar en avbruten registrering efter uppladdning och verifierar samma genererade bytes, samma utkast och rätt nyckelbehörigheter. |
+| 3DEC-69 | Offert och kostnadsunderlag tillämpar samma frysta dokumentkvot. Kalendermånad eller kalenderår följer paketets intervall i svensk tid. Inkluderade PDF:er drar av grundpriset per dokument. Extra signerare följer tarifferna. Samtidiga utskick från samma arbetsyta samordnas under ett gemensamt lås. PostgreSQL-provet verifierar att en inaktuell offert avvisas och att de två slutliga kostnadsraderna stämmer. Ingen betalprocessor anropas. |
+| 3DEC-70 | Ett positivt användarantal i det tilldelade paketet kontrolleras när en medlem tillkommer eller återaktiveras. Båda vägarna låser samma arbetsyta. Noll innebär att gräns saknas. PostgreSQL-provet verifierar inbjudan och återaktivering vid gränsen. |
+| 3DEC-22 | En arbetsyteägare kan ge en namngiven plattformsadministratör tillgång till status för ett avtal i ett supportärende i en timme. Tilldelning, läsning och återkallelse loggas. Avtalsinnehåll, mottagare och ändringsrätt ingår inte. Rollen, arbetsytan och återkallelsen provas. |
+| 3DEC-09 | Leveransstatus hämtas per accepterad referens från Resends autentiserade API. Mottagen av leverantören, levererad till mottagarens e-postserver och studsad visas separat. Endast aktuell lease kan registrera status. Mottagaradresser och mejlinnehåll sparas inte av statusjobbet. |
+
+Tillämpa de sex databasmigreringarna före webb, Edge och worker. Workern kan använda en separat statusnyckel via `RESEND_STATUS_API_KEY`; annars används den befintliga Resend-nyckeln. Statusjobbet hämtar enbart leveransreferenser som Avtalslänk redan har registrerat.

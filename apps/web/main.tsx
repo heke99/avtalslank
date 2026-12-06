@@ -2424,7 +2424,7 @@ function Developer({
   action: (fn: () => Promise<void>) => Promise<void>;
   busy: boolean;
 }) {
-  return <><SecurityKeys key={orgId} orgId={orgId}/><section className="panel detail-panel"><h2>API-dokumentation</h2><p>Använd Bearer-autentisering och en unik Idempotency-Key för skrivande anrop.</p><a href="/openapi.json">Öppna API-specifikationen</a></section></>;
+  return <><SecurityKeys key={orgId} orgId={orgId}/><section className="panel detail-panel"><h2>API-dokumentation</h2><p>Använd Bearer-autentisering. API-specifikationen visar när Idempotency-Key krävs och hur uppladdning, fältsparning och utskick kan upprepas.</p><a href="/openapi.json">Öppna API-specifikationen</a></section></>;
 }
 
 function SettingsView({
