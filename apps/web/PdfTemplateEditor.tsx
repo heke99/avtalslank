@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { validateTemplateFields } from "../../packages/editor/src/index";
+import { moveField, validateTemplateFields } from "../../packages/editor/src/index";
 import type { TemplateField } from "../../packages/domain/src/index";
 import { sha256Hex } from "../../packages/crypto/src/hash";
 import { displayError, rpc, supabase } from "./client";
@@ -105,6 +105,7 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
       }
       throw error;
     }
+    if (result.bytes.byteLength > 10485760) throw Error("DOCUMENT_TOO_LARGE");
     const safeName=name.replace(/[^\p{L}\p{N}_.-]+/gu,"_").slice(0,110);
     await onCreate(name.trim(),new File([new Uint8Array(result.bytes)],safeName+".pdf",{type:"application/pdf"}), retry => { if (active.current) setRetryUpload(() => retry); }, () => active.current);
   }
@@ -180,7 +181,20 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
         }}>Lägg till fält</button>}
       </div>
       {!useTemplate&&<p>Välj ett fält och klicka på PDF:en för att placera det.</p>}
-      <div className={"field-canvas"+(!useTemplate&&activeField?" can-place":"")} onClick={event=>{
+      <div className={"field-canvas"+(!useTemplate&&activeField?" can-place":"")} role={useTemplate ? undefined : "group"}
+        aria-label={useTemplate ? undefined : "Positionsyta för valt mallfält"}
+        tabIndex={useTemplate ? undefined : 0}
+        onKeyDown={event => {
+          if (busy || !activeField || event.target !== event.currentTarget) return;
+          const movement = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[
+            event.key as "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
+          ];
+          if (!movement) return;
+          event.preventDefault();
+          const scale = event.shiftKey ? 0.05 : 0.01;
+          changeField(activeField.id, moveField(activeField, movement[0] * scale, movement[1] * scale));
+        }}
+        onClick={event=>{
         if(useTemplate||busy||!activeField||!geometry||!(event.target instanceof HTMLCanvasElement))return;
         const rect=event.target.getBoundingClientRect();
         changeField(activeField.id,fieldPosition(activeField,geometry,(event.clientX-rect.left)/rect.width,(event.clientY-rect.top)/rect.height));
@@ -197,6 +211,14 @@ export function PdfTemplateEditor({orgId, template, useTemplate, onSaved, onCrea
       {!useTemplate&&activeField&&<fieldset className="operation-form">
         <legend>Valt fält</legend>
         <label>Fältnamn<input required maxLength={120} value={activeField.label} onChange={event=>changeField(activeField.id,{label:event.target.value})}/></label>
+        <label>Flytta fält till sida<select value={activeField.page} disabled={busy} onChange={event => {
+          const destination = Number(event.target.value);
+          changeField(activeField.id, { page: destination });
+          setGeometry(undefined);
+          setPage(destination);
+        }}>
+          {Array.from({ length: pageCount }, (_, index) => <option key={index} value={index}>Sida {index + 1}</option>)}
+        </select></label>
         <label>Typ<select value={activeField.type} onChange={event=>changeField(activeField.id,{type:event.target.value as "text"|"date"})}><option value="text">Text</option><option value="date">Datum</option></select></label>
         <label>Bredd (%)<input type="number" inputMode="numeric" min={1} max={100} value={Math.round(activeField.width*100)} onChange={event=>{
           const width=Math.max(0.01,Math.min(1,Number(event.target.value)/100));
