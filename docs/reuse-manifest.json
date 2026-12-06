@@ -114,9 +114,9 @@
       "adaptations": [
         "Relative TypeScript import extensions for shared Deno/Node build; standalone Avtalslank evidence schema naming.",
         "Standalone Avtalslank evidence schema naming.",
-        "Verification uses zero-copy views of stored entries."
+        "Verification uses zero-copy views of stored entries. Shared ZIP headers support incremental writing by the signing worker."
       ],
-      "destinationSha256": "77876d749b9d5a151e2fa54a72b3d8f7c2ba36ea74ffd7d976fe4772718572b0"
+      "destinationSha256": "2653b883fb3520e2b4cd2459cd7b6318fe9993ef3fe3b7945a7c9b024e611ace"
     },
     {
       "repository": "heke99/kommunsign",
