@@ -431,6 +431,7 @@ test("public recipient: document review and explicit approval, no account requir
   let approved = false;
   let documentAttempts = 0;
   let finalized = false;
+  let waiting = true;
   const recipient = "11111111-1111-4111-8111-111111111111",
     documentId = "22222222-2222-4222-8222-222222222222",
     fieldId = "33333333-3333-4333-8333-333333333333";
@@ -478,7 +479,7 @@ test("public recipient: document review and explicit approval, no account requir
             status: finalized ? "completed" : approved ? "finalizing" : "sent",
             snapshotHash: "a".repeat(64),
             expiresAt: "2099-01-01T00:00:00Z",
-            waiting: false,
+            waiting,
             recipient: {
               id: recipient,
               name: "Anna Andersson",
@@ -507,9 +508,9 @@ test("public recipient: document review and explicit approval, no account requir
   await expect(
     page.getByRole("heading", { name: "Kundavtal", exact: true }),
   ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Godkänn avtal", exact: true }),
-  ).toBeDisabled();
+  await expect(page.getByText("Väntar på att en tidigare mottagare ska signera.")).toBeVisible();
+  waiting = false;
+  await expect(page.getByRole("button", { name: "Godkänn avtal", exact: true })).toBeDisabled({ timeout: 8000 });
   const openDocument = page.getByRole("button", { name: "Öppna dokument kundavtal.pdf" });
   await openDocument.click();
   await expect(page.locator(".list-row").getByRole("alert")).toContainText("kundavtal.pdf");
