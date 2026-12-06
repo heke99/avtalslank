@@ -510,6 +510,7 @@ export function WorkspaceOperations({
           </div>
           <p className="muted">Visar upp till 500 kontakter.</p>
           <ContactTransfer key={orgId} orgId={orgId} writable={writable} visible={visibleContacts} onImported={load}/>
+          {search.trim() && visibleContacts.length === 0 && <p role="status">Inga kontakter matchar sökningen.</p>}
           {visibleContacts
             .map((c) => (
               <div className="list-row" key={c.id}>
