@@ -354,11 +354,13 @@ function useWorkspaceContacts(orgId: string, search: string, archived = false) {
   const [loading, setLoading] = useState(false);
   const scope = JSON.stringify([orgId, archived, search.trim()]);
   const request = useRef({ scope, version: 0 });
+  const appendRequest = useRef<{scope: string; version: number} | null>(null);
   request.current.scope = scope;
   const current = results?.key === scope ? results : undefined;
   async function load(append = false) {
-    if (request.current.scope !== scope) return;
+    if (request.current.scope !== scope || (append && (!current?.more || appendRequest.current?.scope === scope))) return;
     const version = ++request.current.version;
+    appendRequest.current = append ? {scope,version} : null;
     const isCurrent = () => request.current.scope === scope && request.current.version === version;
     const previous = append ? current?.rows ?? [] : [];
     const after = append ? current?.after : undefined;
@@ -370,10 +372,14 @@ function useWorkspaceContacts(orgId: string, search: string, archived = false) {
         p_after_name: after?.name ?? null, p_after_id: after?.id ?? null,
       });
       if (isCurrent()) {
-        const knownIds = new Set(previous.map(contact => contact.id));
+        if (!Array.isArray(rows) || rows.some(contact => typeof contact?.id !== "string"
+          || typeof contact.name !== "string" || typeof contact.email !== "string")) throw Error("INVALID_RESPONSE");
         const rawPage = rows.slice(0, pageSize);
-        const page = rawPage.filter(contact => !knownIds.has(contact.id));
-        setResults({ key: scope, rows: [...previous, ...page], after:rawPage.at(-1), more: rows.length > pageSize });
+        const last = rawPage.at(-1);
+        const known = new Map(previous.map(contact => [contact.id, contact]));
+        if (append && rows.length > pageSize && last && known.has(last.id)) throw Error("INVALID_RESPONSE");
+        for (const contact of rawPage) known.set(contact.id, contact);
+        setResults({key:scope, rows:[...known.values()], after:last, more:rows.length > pageSize});
       }
     } catch (reason) {
       if (isCurrent()) {
@@ -381,6 +387,7 @@ function useWorkspaceContacts(orgId: string, search: string, archived = false) {
         throw reason;
       }
     } finally {
+      if (appendRequest.current?.version === version) appendRequest.current = null;
       if (isCurrent()) setLoading(false);
     }
   }
@@ -405,6 +412,7 @@ export function ContactPicker({ orgId, onPick }: { orgId: string; onPick: (c: Co
         Fyll i från sparad kontakt
         <select
           defaultValue=""
+          disabled={loading || Boolean(error && !contacts.length) || !contacts.length}
           onChange={event => {
             const contact = contacts.find(item => item.id === event.target.value);
             event.target.value = "";
@@ -457,6 +465,30 @@ export function WorkspaceOperations({
   const {
     contacts: visibleContacts, more: moreContacts, error: contactError, loading: contactsLoading, load: loadContacts, retry:retryContacts,
   } = useWorkspaceContacts(orgId, search, showArchived);
+  const [contactSaving, setContactSaving] = useState(false);
+  const [contactFeedback, setContactFeedback] = useState<{message: string; error?: boolean}>();
+  const contactWrite = useRef(false);
+  const latestContactLoad = useRef(loadContacts);
+  latestContactLoad.current = loadContacts;
+  async function saveContact(payload: Record<string, unknown>, message: string, confirmed?: () => void) {
+    if (contactWrite.current) return;
+    contactWrite.current = true;
+    setContactSaving(true);
+    setContactFeedback(undefined);
+    try {
+      const result = await rpc<Contact>("al_save_contact", {p_org:orgId, ...payload});
+      if (typeof result?.id !== "string") throw Error("INVALID_RESPONSE");
+      confirmed?.();
+      setContactFeedback({message});
+      await latestContactLoad.current().catch(() => undefined);
+    } catch (reason) {
+      setContactFeedback({message:displayError(reason),error:true});
+    } finally {
+      contactWrite.current = false;
+      setContactSaving(false);
+    }
+  }
+
   async function loadAccess() {
     const [membership, organization, user] = await bounded(Promise.all([
       supabase.from("al_memberships").select("*").eq("organization_id", orgId),
@@ -582,9 +614,12 @@ export function WorkspaceOperations({
               Visa arkiverade
             </label>
           </div>
+          {contactFeedback && <p role={contactFeedback.error ? "alert" : "status"}>{contactFeedback.message}</p>}
           {contactsLoading && <p role="status">Läser in kontakter…</p>}
           <ContactTransfer key={orgId} orgId={orgId} writable={writable} visible={visibleContacts} onImported={loadContacts}/>
-          {search.trim() && !contactsLoading && !contactError && visibleContacts.length === 0 && <p role="status">Inga kontakter matchar sökningen.</p>}
+          {!contactsLoading && !contactError && visibleContacts.length === 0 && <p>
+            {search.trim() ? "Inga kontakter matchar sökningen." : showArchived ? "Inga arkiverade kontakter visas." : "Kontaktregistret är tomt."}
+          </p>}
           {visibleContacts
             .map((c) => (
               <div className="list-row" key={c.id}>
@@ -598,28 +633,20 @@ export function WorkspaceOperations({
                   <>
                     <button
                       className="secondary"
-                      disabled={busy}
-                      onClick={() => setEdit(c)}
+                      disabled={busy || contactSaving}
+                      onClick={() => {setContactFeedback(undefined); setEdit(c);}}
                     >
                       Redigera
                     </button>
                     <button
                       className="secondary"
-                      disabled={busy}
-                      onClick={() =>
-                        action(async () => {
-                          await rpc("al_save_contact", {
-                            p_org: orgId,
-                            p_id: c.id,
-                            p_version: c.version,
-                            p_name: c.name,
-                            p_email: c.email,
-                            p_company: c.company,
-                            p_archived: !c.archived,
-                          });
-                          await loadContacts();
-                        })
-                      }
+                      disabled={busy || contactSaving}
+                      onClick={() => void saveContact({
+                        p_id:c.id, p_version:c.version, p_name:c.name,
+                        p_email:c.email, p_company:c.company, p_archived:!c.archived,
+                      }, c.archived ? "Kontakten är återställd." : "Kontakten är arkiverad.", () => {
+                        if (edit?.id === c.id) setEdit(null);
+                      })}
                     >
                       {c.archived ? "Återställ" : "Arkivera"}
                     </button>
@@ -637,19 +664,12 @@ export function WorkspaceOperations({
                 e.preventDefault();
                 const form = e.currentTarget,
                   f = new FormData(form);
-                action(async () => {
-                  await rpc("al_save_contact", {
-                    p_org: orgId,
-                    p_name: f.get("name"),
-                    p_email: f.get("email"),
-                    p_company: f.get("company"),
-                    p_id: edit?.id ?? null,
-                    p_version: edit?.version ?? null,
-                    p_archived: edit?.archived ?? false,
-                  });
+                void saveContact({
+                  p_name:f.get("name"), p_email:f.get("email"), p_company:f.get("company"),
+                  p_id:edit?.id ?? null, p_version:edit?.version ?? null, p_archived:edit?.archived ?? false,
+                }, "Kontakten är sparad.", () => {
                   setEdit(null);
                   form.reset();
-                  await loadContacts();
                 });
               }}
             >
@@ -658,7 +678,7 @@ export function WorkspaceOperations({
                 <label>
                   Namn
                   <input
-                    name="name"
+                    name="name" disabled={contactSaving}
                     defaultValue={edit?.name}
                     required
                     minLength={2}
@@ -668,7 +688,7 @@ export function WorkspaceOperations({
                 <label>
                   E-post
                   <input
-                    name="email"
+                    name="email" disabled={contactSaving}
                     type="email"
                     defaultValue={edit?.email}
                     required
@@ -679,19 +699,19 @@ export function WorkspaceOperations({
               <label>
                 Företag
                 <input
-                  name="company"
+                  name="company" disabled={contactSaving}
                   defaultValue={edit?.company}
                   maxLength={160}
                 />
               </label>
-              <button className="primary" disabled={busy}>
+              <button className="primary" disabled={busy || contactSaving}>
                 Spara kontakt
               </button>
               {edit && (
                 <button
                   type="button"
                   className="secondary"
-                  onClick={() => setEdit(null)}
+                  disabled={contactSaving} onClick={() => setEdit(null)}
                 >
                   Avbryt redigering
                 </button>
