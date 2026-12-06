@@ -306,7 +306,7 @@ Tillämpa de sex databasmigreringarna före webb, Edge och worker. Workern kan a
 | 14. Ett läsfel efter en lyckad supportåtgärd förväxlas med skrivfel | Sparbesked och läsfel visas separat. Återkallad åtkomst visas direkt i listan. |
 | 15. Ett läsfel efter skapad webhook kan leda till ett nytt skapandeförsök | Formuläret töms efter bekräftad skapning. Hemligheten och ett separat omläsningsbesked behålls. |
 
-Medlemskapskontrollen i checklistan har timeout, omförsök och en begränsad läsning. Hela webhookhemligheten läses inte längre upp via live-regionen. Förhandsgranskning av pris och underlag nollställs när automatisk laddning spärras. För 3DEC-21 visar administrationen den befintliga regeln om en betald API-period. Beslut om en separat pilot är fortfarande öppet.
+Medlemskapskontrollen i checklistan har timeout, omförsök och en begränsad läsning. Hela webhookhemligheten läses inte längre upp via live-regionen. Förhandsgranskning av pris och underlag nollställs när automatisk laddning spärras. För 3DEC-21 visar administrationen den befintliga regeln om en betald API-period. Produktbeslutet finns under [Åtkomst till kund-API](#åtkomst-till-kund-api).
 
 ### Mottagarens signeringsvy
 
@@ -395,3 +395,10 @@ Granskningen och fältkopieringen ligger i webben. Befintliga serverkontroller f
 | 15. Ett osäkert kopieringssvar kan följas av ännu en kopia från samma formulär | Användaren får kontrollera avtalslistan före ett nytt försök. |
 
 Verifieringen använder syntetiska mottagare, dokument och kontrollerade API-svar.
+
+
+### Åtkomst till kund-API
+
+3DEC-21 stängt genom produktbeslut den 7 december 2026. Kund-API kräver en giltig, betald abonnemangsperiod och en giltig nyckel med rätt behörighet. När företaget har ett tilldelat paket ska API ingå i paketet. Kostnadsfri signering i webbappen hanteras separat. Samma behörighetsregler gäller pilotkunder.
+
+En återförd betalning upphör att styrka perioden. En annan giltig bekräftad betalning kan fortfarande ge åtkomst. Den befintliga serverkontrollen och betalningsregistreringen används. Den publika API-guiden förklarar periodkravet. Befintliga PostgreSQL-prov täcker periodens utgång, spärr och paket utan API. Webbprovet kontrollerar att periodkravet visas i API-guiden.
