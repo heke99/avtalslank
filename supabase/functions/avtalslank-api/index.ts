@@ -57,7 +57,7 @@ const safeCodes = new Set(["DOCUMENT_TARIFF_REQUIRED","PRICE_CHANGED","DOCUMENT_
   "INVALID_INVITATION", "INVITATION_NOT_FOUND", "INVITATION_LIMIT", "ALREADY_MEMBER", "LAST_OWNER", "OWNER_REQUIRED", "RECIPIENT_NOT_PENDING", "DELIVERY_PENDING", "DELIVERY_RECONCILIATION_REQUIRED", "REMINDER_LIMIT", "REMINDER_COOLDOWN",
   "MFA_REQUIRED",
   "INVALID_QUERY", "INVALID_CURSOR",
-  "KEY_NOT_ACTIVE", "INVALID_KEY_EXPIRY", "INVALID_PLAN", "EMAIL_VERIFICATION_REQUIRED", "TERMS_REQUIRED", "LEGAL_VERSION_CHANGED", "WEBHOOK_MUST_BE_DISABLED", "WEBHOOK_DELIVERIES_PENDING",
+  "KEY_NOT_ACTIVE", "KEY_ROTATION_PENDING", "KEY_ROTATION_NOT_FOUND", "INVALID_KEY_EXPIRY", "INVALID_PLAN", "EMAIL_VERIFICATION_REQUIRED", "TERMS_REQUIRED", "LEGAL_VERSION_CHANGED", "WEBHOOK_MUST_BE_DISABLED", "WEBHOOK_DELIVERIES_PENDING",
   "INVALID_ID",
   "INVALID_BODY",
   "INVALID_FIELDS",
@@ -292,7 +292,9 @@ Deno.serve(async (req: Request) => {
           .eq("organization_id", org())
           .single();
         if (error) throw error;
-        return response({ data });
+        const payment = await client.rpc("al_my_payment_status", { p_org: org() });
+        if (payment.error) throw payment.error;
+        return response({ data: { ...data, paymentPeriod: payment.data } });
       }
     } else if (path === "/v1/api-keys" && req.method === "POST" && !isApi) {
       const raw = "al_live_" + randomToken();
