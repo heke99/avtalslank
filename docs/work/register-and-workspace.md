@@ -35,3 +35,25 @@ Verified code commit 36bcbee3ec6605c14da7c258ee64c4cdd6f22bc4.
 Vercel dpl_3fjoe2Xrz59iBFiQAPj6NY2rAyaC READY at that code commit. Stable address https://avtalslank.vercel.app/. Public hero and walkthrough visually inspected in the live browser; screenshots of public desktop/mobile and workspace mobile controls are in the CI browser-verification artifact. Existing avtalslank.se/OPS DNS unchanged. Working tree synchronized with published main.
 
 Release verdict: ten parts implemented and verified at these levels. No new DB/Edge schema or permission surface; actual PostgreSQL role/RLS regression tests still pass. Real external Auth/provider flows were not exercised by mocked browser tests. No actual user MFA factor, recipient email or payment was changed/sent. Dedicated Railway worker/scanner/sender, live email/Auth checks, provider configuration/evidence and processor/retention annexes remain before live signing. Signing and billing remain disabled. No new price or payment model was decided.
+
+## Avtalslista, filter och export
+
+| Fynd | Rättning |
+| --- | --- |
+| 1. Fel i avtalssammanfattningen döljer den oberoende listan över senaste avtal | Lista och sammanfattning laddas och får felbesked var för sig. |
+| 2. Ett okänt antal avtal kan visas som noll | Antalet visas först när sammanfattningen är bekräftad. |
+| 3. Introduktionen kan bedöma mallsteget innan mallarna har lästs in | Checklistan visas när arbetsytans avtal och mallar har hämtats. |
+| 4. En omläsning på aktuell sida saknar ett eget besked | Befintlig sida behålls medan omläsningen visas som pågående. |
+| 5. CSV kan hämtas från en gammal sida medan resultatet uppdateras | Exporten spärras vid pågående omläsning, fel och ogiltiga datum. |
+| 6. Ett ofullständigt eller felaktigt avtalssvar kan ge en trasig lista | Listan kontrollerar avtals-ID, titel, datum och arbetsyta före visning. |
+| 7. Ett svar med överlappande avtalsrader kan visa samma avtal flera gånger | Varje sida sammanför rader på avtals-ID. |
+| 8. En återanvänd sidmarkör kan leda tillbaka till en redan läst sida | Upprepad markör ger ett synligt fel med möjlighet att gå tillbaka. |
+| 9. Snabba sidbyten kan starta samma navigering flera gånger | Sidbytet låses direkt tills den nya sidan är vald. |
+| 10. Datumfelet saknar en koppling till de fält där felet är | Båda datumfälten hänvisar till det gemensamma felmeddelandet. |
+| 11. En gammal avtalsdetalj kan öppnas efter att användaren bytt registerfilter | Filterbytet gör det pågående detaljsvaret inaktuellt. |
+| 12. En gammal detalj kan ta över sidan där användaren börjat skapa ett avtal | När ett nytt avtal öppnas lämnas det gamla detaljanropet utan påverkan på vyn. |
+| 13. En försenad detalj kan öppnas efter att användaren påbörjat en ny signerad sökning | Den nya sökningen tar över utan att tidigare detaljsvar öppnar ett avtal. |
+| 14. Ett misslyckat försök att öppna ett signerat avtal har ingen direkt återställningsväg | Felbeskedet erbjuder ett nytt försök att öppna samma avtal. |
+| 15. Tillbakavägen fokuserar ikonknappen även om användaren öppnade avtalet via titeln | Fokus återgår till knappen som användes eller till listrubriken om raden saknas. |
+
+Förändringen gäller webben. Serverns befintliga filtrering och åtkomstkontroller används för själva avtalsläsningen.

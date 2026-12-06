@@ -3635,3 +3635,87 @@ test("saved contact is confirmed even when the subsequent list refresh fails", a
   await expect(page.getByText("Kontaktregistret kunde inte läsas in.",{exact:false})).toBeVisible();
   expect(writes).toBe(1);
 });
+
+test("failed agreement summary does not hide independently loaded recent agreements", async ({page}) => {
+  const draft = { id:editorEnvelopeId, organization_id:org, title:"Tillgängligt avtal", status:"draft", generation:1, updated_at:"2026-11-17T10:00:00Z" };
+  await workspace(page,[draft]);
+  let failed = true;
+  await page.route("**/rest/v1/rpc/al_workspace_agreement_overview", route => failed
+    ? route.fulfill({status:400,json:{message:"SUMMARY_UNAVAILABLE"}})
+    : route.fulfill({json:{total:1,draft:1,pending:0,finalizing:0,completed:0}}));
+  await page.reload();
+  await expect(page.getByText("Avtalssammanfattningen kunde inte läsas in.",{exact:false})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Öppna Tillgängligt avtal",exact:true})).toBeVisible();
+  await expect(page.getByText("0 avtal i arbetsytan",{exact:true})).toHaveCount(0);
+  failed = false;
+  await page.getByRole("button",{name:"Uppdatera avtalssammanfattningen"}).click();
+  await expect(page.getByText("1 avtal i arbetsytan",{exact:true})).toBeVisible();
+});
+
+test("agreement page refresh preserves title focus and holds CSV export until the current page is confirmed", async ({page}) => {
+  const draft = { id:editorEnvelopeId, organization_id:org, title:"Avtal för omläsning", status:"draft", generation:1, updated_at:"2026-11-17T10:00:00Z" };
+  await workspace(page,[draft]);
+  await page.getByRole("button",{name:"Avtal",exact:true}).click();
+  const opener = page.getByRole("button",{name:/^Avtal för omläsning/});
+  await opener.click();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {release=resolve;});
+  await page.route("**/rest/v1/rpc/al_list_workspace_agreements", async route => {
+    await gate;
+    return route.fulfill({json:[draft]});
+  });
+  await page.getByRole("button",{name:"Tillbaka till avtal",exact:true}).click();
+  await expect(page.getByText("Uppdaterar avtalslistan…",{exact:true})).toBeVisible();
+  const exportButton = page.getByRole("button",{name:"Exportera visade avtal (CSV)",exact:true});
+  await expect(exportButton).toBeDisabled();
+  await expect(opener).toBeFocused();
+  release();
+  await expect(exportButton).toBeEnabled();
+});
+
+test("a repeated agreement-page cursor is recoverable without a second navigation", async ({page}) => {
+  const rows = Array.from({length:101},(_,index) => ({
+    id:"88888888-8888-4888-8888-"+String(index).padStart(12,"0"), organization_id:org,
+    title:"Avtal "+index, status:"draft", generation:1,updated_at:new Date(Date.UTC(2026,10,17,0,index)).toISOString(),
+  }));
+  await workspace(page);
+  const cursors:(string|null)[] = [];
+  await page.route("**/rest/v1/rpc/al_list_workspace_agreements", route => {
+    cursors.push(route.request().postDataJSON().p_after_id);
+    return route.fulfill({json:rows});
+  });
+  await page.getByRole("button",{name:"Avtal",exact:true}).click();
+  await page.getByRole("button",{name:"Nästa sida",exact:true}).evaluate((button: HTMLButtonElement) => {
+    button.click(); button.click();
+  });
+  await expect(page.getByText("Avtalslistan kunde inte läsas in.",{exact:false})).toBeVisible();
+  await page.getByRole("button",{name:"Föregående sida",exact:true}).click();
+  await expect(page.getByText("Sida 1",{exact:true})).toBeVisible();
+  expect(cursors).toEqual([null,rows[99].id,null]);
+});
+
+test("changing an agreement filter discards an in-flight signed detail read", async ({page}) => {
+  const agreement = { id:editorEnvelopeId, organization_id:org, title:"Försenad detalj", status:"completed", generation:1, updated_at:"2026-11-17T10:00:00Z" };
+  await workspace(page,[agreement]);
+  await page.getByRole("button",{name:"Avtal",exact:true}).click();
+  await page.route("**/v1/signed-search?**", route => route.fulfill({json:{data:{
+    items:[{...agreement,finalized_at:agreement.updated_at}],nextCursor:null,
+  }}}));
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {release=resolve;});
+  await page.route("**/rest/v1/al_envelopes?**", async route => {
+    if (!new URL(route.request().url()).searchParams.has("id")) return route.fallback();
+    await gate;
+    return route.fulfill({json:agreement});
+  });
+  await page.getByRole("button",{name:"Sök signerade avtal",exact:true}).click();
+  await page.getByRole("button",{name:"Öppna avtal Försenad detalj",exact:true}).click();
+  await expect(page.getByText("Öppnar avtalet…",{exact:true})).toBeVisible();
+  await page.getByRole("combobox",{name:"Filtrera avtal efter status"}).selectOption("draft");
+  await expect(page.getByText("Öppnar avtalet…",{exact:true})).toHaveCount(0);
+  const response = page.waitForResponse(item => item.url().includes("/al_envelopes?") && new URL(item.url()).searchParams.has("id"));
+  release();
+  await (await response).finished();
+  await expect(page.getByRole("heading",{name:"Alla avtal",exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Försenad detalj",exact:true})).toHaveCount(0);
+});
