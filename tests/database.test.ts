@@ -1597,12 +1597,43 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         }
         assert.deepEqual(deliveredRecipients.toSorted(), [recipient.id, secondRecipient.id].toSorted());
         assert.equal(finalize.job.kind, "finalize");
-        await processSigningJob(client, config, finalize);
+        const queuedAt = new Date(Date.now() - 86400000).toISOString();
+        await processSigningJob(client, config, { ...finalize, job: { ...finalize.job, created_at: queuedAt } });
+        await service();
+        await assert.rejects(db.query("select public.al_document_quote($1,null,$2,$3)", [b, ob, envelope.id]), /ENVELOPE_NOT_FOUND/);
+        await db.exec("begin");
+        try {
+          for (const action of ["read", "deliveries", "download"]) {
+            const read = await one("select public.al_flow_command($1,null,$2,$3,$4,'{}') data", [a, oa, envelope.id, action]);
+            assert.ok(read.data);
+            if (action === "deliveries") assert.ok(read.data.some((delivery: any) => delivery.recipient_name));
+          }
+          const locks = await one("select count(*)::int as count from pg_locks where pid=pg_backend_pid() and relation='public.al_envelopes'::regclass and mode='RowShareLock'");
+          assert.equal(locks.count, 0);
+        } finally {
+          await db.exec("rollback");
+        }
         const result: any = await route("final");
         assert.ok(result instanceof Response);
         const archive = new Uint8Array(await result.arrayBuffer());
         const {verifyEvidenceZip}=await import("../packages/evidence/src/zip.ts");
-        assert.equal((await verifyEvidenceZip(archive)).verified,true);
+        const checkedArchive = await verifyEvidenceZip(archive);
+        assert.equal(checkedArchive.verified, true);
+        assert.ok(checkedArchive.manifest?.entries.some((entry) => entry.path === "snapshot.json"));
+        const packageBytes = Buffer.from(archive);
+        for (const [id, name] of [[documentId, "contract.pdf"], [appendixId, "appendix.pdf"]]) {
+          const original = checkedArchive.manifest!.entries.find((entry) => entry.path === `original/${id}.pdf`);
+          assert.ok(original);
+          assert.ok(packageBytes.includes(`"name": "${name}",\n      "sha256": "${original.sha256}"`));
+        }
+        assert.ok(!packageBytes.includes('"storage_path"'));
+        assert.ok(Date.parse(checkedArchive.manifest!.createdAt) > Date.parse(queuedAt));
+        assert.equal((checkedArchive.manifest!.metadata as Record<string, string>).queuedAt, queuedAt);
+        await db.exec("reset role");
+        const publication = await one("select finalized_at=(result->>'publishedAt')::timestamptz as matches,result->>'publishedAt' published from al_private.signing_cases where envelope_id=$1", [envelope.id]);
+        assert.equal(publication.matches, true);
+        assert.ok(Date.parse(publication.published) >= Date.parse(checkedArchive.manifest!.createdAt));
+        await service();
         const signerArchive=await signer("evidence");assert.ok(signerArchive instanceof Response);
         assert.equal(await sha256Hex(new Uint8Array(await (signerArchive as Response).arrayBuffer())),await sha256Hex(archive));
         assert.equal(archive[0], 0x50);
@@ -1898,6 +1929,17 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     await actor(a);const readId=(await one("select public.al_issue_api_key($1,'Query read','al_live_0123abcd',$2,array['envelopes:read']) id",[oa,readHash])).id;
     await db.query("select public.al_issue_api_key($1,'Query write','al_live_0123abce',$2,array['envelopes:write'])",[oa,writeHash]);
     await service();const keyed=(await one('select public.al_query_envelopes(null,$1,$2,$3) data',[readHash,ob,{query:'literal %_'}])).data;assert.equal(keyed.items.length,3);assert.ok(keyed.items.every((e:any)=>e.organization_id===oa));await assert.rejects(db.query('select public.al_query_envelopes(null,$1,null)',[writeHash]),/SCOPE_DENIED/);
+    await db.exec("reset role");
+    await db.query("update public.al_envelopes set status='finalizing' where id=$1", [ids[0]]);
+    await service();
+    const { queryRoute: queryByKey } = await import('../supabase/functions/avtalslank-api/query.ts');
+    const keyedClient: any = { rpc: async (_name: string, args: any) => ({
+      data: (await one('select public.al_query_envelopes($1,$2,$3,$4) data',
+        [args.p_actor,args.p_key_hash,args.p_org,args.p_filters])).data, error: null,
+    }) };
+    const filtered = await queryByKey(new Request('https://avtalslank.test/v1/envelopes?query=literal&status=finalizing'),
+      '/v1/envelopes', keyedClient, { actor: null, keyHash: readHash, organizationId: null });
+    assert.deepEqual(filtered?.data.map((row: any) => row.id), [ids[0]]);
     await actor(a);await db.query('select public.al_revoke_api_key($1,$2)',[oa,readId]);await service();await assert.rejects(db.query('select public.al_query_envelopes(null,$1,null)',[readHash]),/INVALID_API_KEY/);
     const {queryRoute}=await import('../supabase/functions/avtalslank-api/query.ts');
     const client:any={rpc:async(_name:string,args:any)=>({data:(await one('select public.al_query_envelopes($1,$2,$3,$4) data',[args.p_actor,args.p_key_hash,args.p_org,args.p_filters])).data,error:null})};
@@ -2164,8 +2206,10 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     }
     try {
       await db.query("update al_private.capabilities set enabled=true where method='email_approval'");
-      await db.query("update al_private.signing_worker set ready=true,heartbeat_at=now(),key_fingerprint=$1 where id='main'",[fingerprint]);
-      assert.equal((await status(fingerprint)).signingConfigured,true);
+      await db.query("update al_private.signing_worker set ready=true,scan_ready=false,heartbeat_at=now(),key_fingerprint=$1 where id='main'",[fingerprint]);
+      const scannerDown = await status(fingerprint);
+      assert.equal(scannerDown.signingConfigured,true);
+      assert.equal(scannerDown.workerFresh,false);
       assert.equal((await status('f'.repeat(64))).signingConfigured,false);
       assert.equal((await status(null)).signingConfigured,false);
       await db.exec('reset role');
@@ -2176,7 +2220,7 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
       assert.equal((await status(fingerprint)).signingConfigured,false);
     } finally {
       await db.exec('reset role');
-      await db.query("update al_private.signing_worker set ready=$1,heartbeat_at=$2,key_fingerprint=$3 where id='main'",[before.ready,before.heartbeat_at,before.key_fingerprint]);
+      await db.query("update al_private.signing_worker set ready=$1,heartbeat_at=$2,key_fingerprint=$3,scan_ready=$4 where id='main'",[before.ready,before.heartbeat_at,before.key_fingerprint,before.scan_ready]);
       await db.query("update al_private.capabilities set enabled=$1 where method='email_approval'",[method.enabled]);
     }
   });

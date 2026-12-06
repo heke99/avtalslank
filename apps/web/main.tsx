@@ -14,7 +14,7 @@ import {filterAgreements,agreementCsv} from "../../packages/workspace/src/index"
 import {PublicSite} from "./PublicSite";
 import {publicPaths,selectedPlan,signupMetadata,plans,legalVersion} from "../../packages/public-site/src/index";
 import "./public.css";
-import {AccountSecurity,OperationalStatus,JoinInvitation,RemindRecipient} from "./AccountOperations";
+import {accountApi,AccountSecurity,OperationalStatus,JoinInvitation,RemindRecipient} from "./AccountOperations";
 import {activityLabel} from "../../packages/domain/src/activity";
 import React, { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
@@ -1515,6 +1515,30 @@ function EnvelopeDetail({
     return () => {eventRequest.current++; documentRequest.current++; recipientRequest.current++;};
   }, [e.id]);
   const locked = e.status !== "draft";
+  const [sendReadiness, setSendReadiness] = useState<{ ready: boolean; issue?: string }>();
+  const [readinessAttempt, refreshReadiness] = useState(0);
+  useEffect(() => {
+    setSendReadiness(undefined);
+    if (locked || step !== 3) return;
+    let active = true;
+    let next: ReturnType<typeof setTimeout>;
+    async function check() {
+      try {
+        const status = await accountApi("/v1/status", orgId);
+        if (active) setSendReadiness({
+          ready: status.signingConfigured === true,
+          issue: status.signingIssue ?? undefined,
+        });
+      } catch {
+        if (active) setSendReadiness({ ready: false });
+      } finally {
+        if (active) next = setTimeout(check, 30_000);
+      }
+    }
+    void check();
+    return () => { active = false; clearTimeout(next); };
+  }, [locked, step, orgId, e.id, readinessAttempt]);
+
   const [followup, setFollowup] = useState<{ expiresAt?: string; declined?: { recipientName: string; reason?: string } }>();
   const [followupError, setFollowupError] = useState("");
   const [followupAttempt, setFollowupAttempt] = useState(0);
@@ -1954,6 +1978,16 @@ function EnvelopeDetail({
                 </p>
               </div>
             )}
+            {!locked && detailsLoaded && issues.length === 0 && !sendReadiness?.ready && (
+              <div role="status">
+                <p>{!sendReadiness ? "Kontrollerar signeringstjänsten…" : sendReadiness.issue
+                  ? displayError(Error(sendReadiness.issue))
+                  : "Signeringstjänstens status kunde inte bekräftas."}</p>
+                {sendReadiness && <button className="secondary" type="button" onClick={() => refreshReadiness(current => current + 1)}>
+                  Kontrollera signeringstjänsten igen
+                </button>}
+              </div>
+            )}
             {!locked&&<><PriceReview orgId={orgId} envelopeId={e.id} generation={e.generation} documentIds={documents.map(d=>d.id)} recipientIds={recipients.map(r=>r.id)} onAccept={setPriceHash} autoLoad={detailsLoaded&&issues.length===0}/>{recipients.map(r=><RecipientCompany key={r.id} orgId={orgId} envelopeId={e.id} recipient={r} onSaved={()=>{setPriceHash('');void action(refreshDraft);}}/>)}</>}
             <div className="actions">
               <button
@@ -1982,7 +2016,7 @@ function EnvelopeDetail({
               </button>
               {!locked && <button
                 className="primary"
-                disabled={busy || locked || dirty || !detailsLoaded || issues.length > 0 || !priceHash}
+                disabled={busy || locked || dirty || !detailsLoaded || issues.length > 0 || !priceHash || !sendReadiness?.ready}
                 onClick={() =>
                   action(async () => {
                     onSaved({

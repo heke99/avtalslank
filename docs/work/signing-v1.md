@@ -190,3 +190,18 @@ Omgångens 16 källposter provas med Chromium och simulerade serversvar. Ingen n
 | 3DEC-23, 3DEC-52, 3DEC-72 | API-dokumentationen beskriver faktiskt behörighetskrav och granskningshash. API-nycklar med skrivbehörighet kan ändra utkast med generationskontroll. Administratören kan skilja misslyckad filskanning från misslyckad PDF-finalisering. Databasprov kör med approller. |
 
 Fyra databasmigreringar behövs före uppdatering av webben, API:t och workern.
+
+### Nionde omgången
+
+| Fynd | Rättning och prov |
+| --- | --- |
+| 3DEC-10, 3DEC-31, 3DEC-75 | Dokumentkontroll och signeringsjobb har separata beredskapsstatusar. Utskicksgranskningen visar aktuell spärr och kan kontrollera status igen. Databas- och Chromium-proven täcker färskhet, nyckel och återhämtning. |
+| 3DEC-35, 3DEC-64 | PDF-formulär låses i slutkopian. PDF-dokument med befintliga signaturer spärras vid uppladdningskontroll och slutbehandling. Originalet lämnas intakt. |
+| 3DEC-62, 3DEC-63 | Bevisarkivet innehåller en versionsmärkt fryst avtalsbild och en dokumentförteckning som binder originalfilnamn till arkivpost och hash. Kötid, skapandetid och publiceringstid kommer från respektive steg. |
+| AL-46 | Aktivitetsloggen hämtar en extra rad för att avgöra om det finns en nästa sida. Chromium provar ett avslut med exakt 50 händelser. |
+| 3DEC-18, AL-13, AL-44 | Befintlig rättning verifierad för omprov av tekniskt dokumentfel på samma fil, filtrering på `finalizing` med läsnyckel och HTTP 413 vid överskriden storleksgräns. |
+| AL-32, AL-34, AL-38, AL-39 | Befintlig rättning verifierad för återföringsknappen, rensning av föregående månads siffror och CSV-export som kan återimporteras med ursprungliga värden och inom filgränserna. |
+
+Databasmigreringen lägger till separata statusar för dokumentkontroll och publiceringstid för nya slutdokument. Äldre workers stöds under utrullningen.
+
+Ett kompletterande databasprov verifierar att arbetsytans avtal måste matcha vid läsning av en låst offert. Det provar också leveranshistoriken mot databasen och kontrollerar att läsning av avtalsunderlag, leveranser och slutdokument undviker lås för skrivning.

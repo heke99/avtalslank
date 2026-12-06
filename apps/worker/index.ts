@@ -1,3 +1,5 @@
+import { PDFDocument } from "pdf-lib";
+import { assertUnsignedPdf } from "../../packages/signing/src/index.ts";
 import { ScannerProbe, PdfProbe } from "./probes.ts";
 import { signingTick, signingConfigured } from "./signing.ts";
 import { createServer } from "node:http";
@@ -47,22 +49,25 @@ async function tick() {
         state.dependencies = await checkDependencies({ database: async () => { if (!db)
                 return false; const r = await db.rpc('al_capabilities', {}); return !r.error && Array.isArray(r.data); }, scanner: async () => scannerProbe ? scannerProbe.check() : false, pdf: async () => pdfProbe.check() });
         state.lastCheck = Date.now();
-        if (!state.configured || !db || !Object.values(state.dependencies).every(Boolean)) {
+        if (state.stopping) return;
+        if (!db || !state.signingJobsReady) {
             // Revoke the advertised heartbeat even when a local dependency fails.
             if (db && state.dependencies.database) {
-                const r = await db.rpc('al_signing_worker', { p_action: 'heartbeat', p_payload: { ready: false, keyFingerprint: null } });
+                const r = await db.rpc('al_signing_worker', { p_action: 'heartbeat', p_payload: { ready: false, scanReady: false, keyFingerprint: null } });
                 if (r.error)
                     throw r.error;
             }
             throw Error('WORKER_DEPENDENCY_FAILED');
         }
-        if (state.stopping)
-            return;
-        await signingTick(db, signingConfig, true);
+        await signingTick(db, signingConfig, state.scanJobsReady);
         try { await cleanStorage(db); }
         catch { console.error(JSON.stringify({event:"storage_cleanup_failed"})); }
         if (state.stopping)
             return;
+        if (!state.scanJobsReady) {
+            success = true;
+            return;
+        }
         const claimed = await db.rpc('al_claim_document_job');
         if (claimed.error)
             throw claimed.error;
@@ -87,11 +92,22 @@ async function tick() {
                 maximumPages: 100,
             }),
         ]);
+        let pdfIssue: string | null = null;
+        if (pdf.passed && !pdf.encrypted && malware.result === "CLEAN") {
+            try {
+                assertUnsignedPdf(await PDFDocument.load(bytes));
+            } catch (error) {
+                pdfIssue = error instanceof Error && error.message === "SIGNED_PDF_UNSUPPORTED"
+                    ? error.message
+                    : "INVALID_PDF";
+            }
+        }
         const report = {
             sha256: await sha256Hex(bytes),
             byteSize: bytes.length,
             malware: malware.result,
-            pdf: pdf.passed && !pdf.encrypted ? "PASS" : "FAIL",
+            pdf: pdf.passed && !pdf.encrypted && !pdfIssue ? "PASS" : "FAIL",
+            ...(pdfIssue ? { pdfIssue } : {}),
             scanner: malware.engine,
             scannerVersion: malware.engineVersion,
             pdfTool: pdf.engine,
@@ -153,7 +169,7 @@ async function stop() {
     }
     if (db && state.configured) {
         try {
-            await db.rpc('al_signing_worker', { p_action: 'heartbeat', p_payload: { ready: false, keyFingerprint: null } }).abortSignal(AbortSignal.timeout(2000));
+            await db.rpc('al_signing_worker', { p_action: 'heartbeat', p_payload: { ready: false, scanReady: false, keyFingerprint: null } }).abortSignal(AbortSignal.timeout(2000));
         }
         catch { }
     }

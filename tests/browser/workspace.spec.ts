@@ -55,7 +55,7 @@ async function workspace(page: Page, initialEnvelopes:Array<Record<string,unknow
     }else if(path.endsWith('/team/invitations')){
       if(req.method()==='POST'){const b=req.postDataJSON();const i={id:'44444444-4444-4444-8444-444444444444',email:b.email,role:b.role,expires_at:new Date(Date.now()+86400000).toISOString()};invitations=[i];value={data:{...i,token:'a'.repeat(64)}};}else value={data:invitations};
     }else if(path.endsWith('/team/revoke')){invitations=invitations.map(i=>({...i,revoked_at:new Date().toISOString()}));value={data:{revoked:true}};}
-    else if(path.endsWith('/status'))value={data:{workerFresh:false,signingConfigured:false,deliveries:{pending:2}}};
+    else if(path.endsWith('/status'))value={data:{workerFresh:false,signingConfigured:true,deliveries:{pending:2}}};
     else if (path.endsWith("/prepare"))
       value = { data: { envelope: { fields: [] } } };
     else if (path.endsWith("/deliveries")) value = { data: [] };
@@ -834,7 +834,7 @@ test('account reauthentication, password confirmation and global signout use Aut
  page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Logga ut från alla enheter'}).click();await expect(page.getByRole('heading',{name:'Logga in',exact:true})).toBeVisible();expect(global).toBe(true);expect(await page.evaluate(ref=>localStorage.getItem(`sb-${ref}-auth-token`),ref)).toBeNull();
 });
 test('status filtering and operational health do not claim signing readiness',async({page})=>{
- await workspace(page);await page.getByRole('button',{name:'Nytt avtal',exact:true}).click();await page.getByLabel('Avtalets namn').fill('Filteravtal');await page.getByRole('button',{name:'Skapa avtal'}).click();await page.getByRole('button',{name:'Avtal',exact:true}).click();
+ await workspace(page);await page.route("**/v1/status?**", route => route.fulfill({ json: { data: { workerFresh: false, signingConfigured: false, deliveries: {} } } }));await page.getByRole('button',{name:'Nytt avtal',exact:true}).click();await page.getByLabel('Avtalets namn').fill('Filteravtal');await page.getByRole('button',{name:'Skapa avtal'}).click();await page.getByRole('button',{name:'Avtal',exact:true}).click();
  await expect(page.getByRole('button',{name:'Öppna Filteravtal',exact:true})).toBeVisible();await page.getByLabel('Filtrera avtal efter status',{exact:true}).selectOption('completed');await expect(page.getByRole('button',{name:'Öppna Filteravtal',exact:true})).toHaveCount(0);await page.getByLabel('Filtrera avtal efter status',{exact:true}).selectOption('draft');await expect(page.getByRole('button',{name:'Öppna Filteravtal',exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Inställningar',exact:true}).click();await expect(page.getByText('Dokumenthantering: Kontakta support')).toBeVisible();await expect(page.getByText('Signeringsutskick: Kontakta support')).toBeVisible();
 });
@@ -1520,11 +1520,12 @@ test("saving the company profile updates the sidebar without reloading agreement
 test("activity search retains older loaded events when switching tabs", async ({ page }) => {
   await workspace(page);
   let requests = 0;
+  let exactPage = false;
   await page.route("**/rest/v1/rpc/al_activity", route => {
     requests++;
     const rows = route.request().postDataJSON().p_before_id
       ? [{ id: "older", kind: "envelope.completed", created_at: "2026-11-15T10:00:00Z" }]
-      : Array.from({ length: 50 }, (_, index) => ({
+      : Array.from({ length: exactPage ? 50 : 51 }, (_, index) => ({
           id: String(index), kind: "organization.created", created_at: "2026-11-16T10:00:00Z",
         }));
     return route.fulfill({ json: rows });
@@ -1539,6 +1540,11 @@ test("activity search retains older loaded events when switching tabs", async ({
   await expect(page.getByLabel("Sök i visade händelser")).toHaveValue("färdigställt");
   await expect(page.getByText("Avtal färdigställt", { exact: true })).toBeVisible();
   expect(requests).toBe(2);
+  await expect(page.getByRole("button", { name: "Visa äldre händelser" })).toHaveCount(0);
+  exactPage = true;
+  await page.getByRole("button", { name: "Uppdatera", exact: true }).click();
+  await expect(page.getByText("Inga visade händelser matchar sökningen.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Visa äldre händelser" })).toHaveCount(0);
 });
 
 test("workspace selector separates switching from creating a company", async ({ page }) => {
@@ -2111,6 +2117,7 @@ test("reversing a payment refreshes the API panel and company row", async ({ pag
   page.once("dialog", dialog => dialog.accept("Kontrollerad återföring"));
   await page.getByRole("button", { name: "Markera referensen som återförd" }).click();
   await expect(page.getByText("Återförd", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Markera referensen som återförd" })).toHaveCount(0);
   await expect(page.getByText("Betald till: Ingen betald period.", { exact: false })).toBeVisible();
   await expect(page.getByRole("row").filter({ hasText: "Bolag med betalning" })).toContainText("Betalning krävs");
 });
@@ -2435,7 +2442,7 @@ test("unsaved PDF template work is protected and invalid replacement blocks savi
   await expect(page.getByRole("button", { name: "Spara PDF-mall" })).toBeEnabled();
 });
 
-test("mobile review exposes the active step and the frozen message and document list", async ({ page }) => {
+test("mobile review gates sending during a signing outage and recovers after refresh", async ({ page }) => {
   await editorWorkspace(page);
   await page.route("**/rest/v1/rpc/al_capabilities", route => route.fulfill({ json: [{ method: "email_approval", enabled: true }] }));
   await page.route("**/v1/envelopes/*/quote?**", route => route.fulfill({ json: { data: {
@@ -2445,6 +2452,10 @@ test("mobile review exposes the active step and the frozen message and document 
       documents: [{ id: editorDocId, name: "Bilaga för granskning.pdf" }],
       recipients: [{ id: editorRecipientId, name: "Mottagaren", email: "recipient@example.invalid", method: "email_approval" }],
       fields: [] },
+  } } }));
+  let ready = false;
+  await page.route("**/v1/status?**", route => route.fulfill({ json: { data: {
+    workerFresh: ready, signingConfigured: ready, signingIssue: ready ? null : "SIGNING_WORKER_NOT_READY",
   } } }));
   await page.reload();
   await expect(page.getByRole("heading", { name: "Mallavtal" })).toBeVisible();
@@ -2457,6 +2468,9 @@ test("mobile review exposes the active step and the frozen message and document 
   await expect(region).toContainText("Bilaga för granskning.pdf");
   await expect(page.getByRole("button", { name: "Skicka för signering" })).toBeDisabled();
   await page.getByLabel("Jag godkänner priset för detta utskick").check();
+  await expect(page.getByRole("button", { name: "Skicka för signering" })).toBeDisabled();
+  ready = true;
+  await page.getByRole("button", { name: "Kontrollera signeringstjänsten igen" }).click();
   await expect(page.getByRole("button", { name: "Skicka för signering" })).toBeEnabled();
 });
 
@@ -2465,7 +2479,7 @@ test("month report keeps today's payment status out of historical usage", async 
   let enabled = false;
   await page.route("**/rest/v1/rpc/al_usage_by_month", route => route.fulfill({ json: {
     billing_enabled: enabled, billing_model: enabled ? "subscription" : "unconfigured",
-    billing_as_of: "2026-12-03T16:00:00Z", counts: { envelope_completed: 7 },
+    billing_as_of: "2026-12-03T16:00:00Z", counts: { envelope_completed: route.request().postDataJSON().p_month === "2026-10" ? 7 : 12 },
   } }));
   await page.getByRole("button", { name: "Företag & team" }).click();
   await page.getByRole("tab", { name: "Användning" }).click();
@@ -2480,6 +2494,11 @@ test("month report keeps today's payment status out of historical usage", async 
   await page.getByRole("button", { name: "Visa användning" }).click();
   await expect(billing).toContainText("Betalning: Aktiverad");
   await expect(report).toContainText("Färdiga avtal7");
+  await page.getByLabel("Månad").fill("2026-11");
+  await expect(report).toHaveCount(0);
+  await page.getByRole("button", { name: "Visa användning" }).click();
+  const next = page.locator(".operation-form").filter({ has: page.getByRole("heading", { name: "Registrerad användning för 2026-11" }) });
+  await expect(next).toContainText("Färdiga avtal12");
 });
 
 test("delivery history distinguishes recipients, provider references and pending retry times", async ({ page }) => {

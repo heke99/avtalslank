@@ -6,7 +6,7 @@ import { request as httpsRequest } from "node:https";
 import { resolve4 } from "node:dns/promises";
 import { isIP } from "node:net";
 import { sha256Hex } from "../../packages/crypto/src/hash.ts";
-import { deliveryToken } from "../../packages/signing/src/links.ts";
+import { deliveryToken, validSigningSecret } from "../../packages/signing/src/links.ts";
 import {
   evidencePackage,
   finalPdf,
@@ -28,7 +28,7 @@ export type SigningConfig = {
 export function signingConfigured(c: SigningConfig) {
   try {
     return (
-      /^[a-f0-9]{64,}$/.test(c.secret) &&
+      validSigningSecret(c.secret) &&
       new URL(c.publicOrigin).protocol === "https:" &&
       Boolean(c.resendKey) &&
       /^[^\r\n]+@[^\r\n]+$/.test(c.from) &&
@@ -290,11 +290,46 @@ export async function processSigningJob(
       ),
       mediaType: "application/json",
     });
+    files.push({
+      path: "snapshot.json",
+      bytes: new TextEncoder().encode(JSON.stringify({
+        version: 1,
+        snapshotHash,
+        envelope: snapshot.envelope,
+        recipients: snapshot.recipients.map((recipient: {
+          id: string;
+          name: string;
+          method: string;
+          position: number;
+        }) => ({
+          id: recipient.id,
+          name: recipient.name,
+          method: recipient.method,
+          position: recipient.position,
+        })),
+        documents: snapshot.documents.map((document: {
+          id: string;
+          name: string;
+          sha256: string;
+          byte_size: number;
+          page_count: number;
+        }) => ({
+          id: document.id,
+          name: document.name,
+          sha256: document.sha256,
+          byteSize: document.byte_size,
+          pageCount: document.page_count,
+          originalEntry: `original/${document.id}.pdf`,
+          finalEntry: `final/${document.id}.pdf`,
+        })),
+      }, null, 2)),
+      mediaType: "application/json",
+    });
     const manifest = await evidencePackage(
       job.envelope_id,
       files,
-      { snapshotHash, method: "email_approval" },
-      job.created_at,
+      { snapshotHash, method: "email_approval", queuedAt: job.created_at },
+      new Date().toISOString(),
     );
     const archive = createEvidenceZip([
       ...files,
@@ -315,14 +350,15 @@ export async function processSigningJob(
 export async function signingTick(
   db: SupabaseClient,
   c: SigningConfig,
-  scannerReady: boolean,
+  scanReady: boolean,
 ) {
   await rpc(db, "al_expire_signing", {});
-  const ready = signingConfigured(c) && scannerReady;
+  const ready = signingConfigured(c);
   await rpc(db, "al_signing_worker", {
     p_action: "heartbeat",
     p_payload: {
       ready,
+      scanReady,
       keyFingerprint: c.secret ? await sha256Hex(c.secret) : null,
     },
   });

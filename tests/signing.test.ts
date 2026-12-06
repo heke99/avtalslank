@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { apiErrorStatus } from "../supabase/functions/avtalslank-api/error-status.ts";
-import { PDFDocument } from "pdf-lib";
+import { PDFDocument, PDFName } from "pdf-lib";
 import { sha256Hex } from "../packages/crypto/src/hash.ts";
 import {
   inspectUpload,
@@ -214,6 +214,7 @@ test("unknown delivery outcome requires reconciliation, no blind resend", () => 
 });
 test("temporary signing unavailability remains retryable and client errors remain 4xx", () => {
   assert.equal(apiErrorStatus("SIGNING_WORKER_NOT_READY"), 503);
+  assert.equal(apiErrorStatus("BODY_TOO_LARGE"), 413);
   assert.equal(apiErrorStatus("VERSION_CONFLICT"), 409);
   assert.equal(apiErrorStatus("INVALID_LINKS"), 400);
 });
@@ -318,4 +319,29 @@ test("OpenAPI documents the current admin auth and unchanged review hash for com
   assert.doesNotMatch(spec.info.description, /MFA-authenticated platform administrators/);
   assert.match(spec.info.description, /including for complimentary signing/);
   assert.ok(spec.paths["/v1/envelopes/{id}/draft"].post.responses["409"]);
+});
+
+test("signed PDFs are rejected before upload and never rewritten by finalization", async () => {
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const signature = pdf.context.obj({ Type: "Sig", ByteRange: [0, 10, 20, 10] });
+  pdf.catalog.set(PDFName.of("Perms"), pdf.context.obj({ DocMDP: pdf.context.register(signature) }));
+  const bytes = await pdf.save();
+  const sha256 = await sha256Hex(bytes);
+  await assert.rejects(inspectUpload({
+    documentId: a, envelopeId: b, name: "signed.pdf", sha256, byteSize: bytes.length,
+  }, bytes), /SIGNED_PDF_UNSUPPORTED/);
+  await assert.rejects(finalPdf(bytes, sha256, [], {}, a), /SIGNED_PDF_UNSUPPORTED/);
+});
+
+test("finalization flattens existing form values without changing the original", async () => {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage();
+  const field = pdf.getForm().createTextField("Amount");
+  field.addToPage(page, { x: 10, y: 10, width: 100, height: 20 });
+  field.setText("123");
+  const original = await pdf.save();
+  const final = await finalPdf(original, await sha256Hex(original), [], {}, a);
+  assert.equal((await PDFDocument.load(original)).getForm().getTextField("Amount").getText(), "123");
+  assert.deepEqual((await PDFDocument.load(final.bytes)).getForm().getFields(), []);
 });
