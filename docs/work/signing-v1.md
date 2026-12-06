@@ -122,3 +122,11 @@ Lokal verifiering: 123 tester, typkontroller och produktionsbygge. Det riktade C
 | UI-52, UI-65 | Mobilmenyn visar öppet tillstånd, stängs med Escape och lämnar tillbaka fokus. Översikten räknar också avtal där slutdokument framställs. Chromium provar tangentbord och räknare. |
 
 Den här omgången omfattar 15 register-ID:n. Lokal verifiering körs med `npm run verify` och Chromium med simulerade svar. Produktionsstatus och externa leverantörsprov redovisas separat.
+
+### Tredje omgången på PR #6
+
+15 fynd rättade och lokalt provade. UI-01 och UI-02 skiljer avtalslistans laddning, fel och tomma utfall från mallhämtningens resultat. UI-03 och UI-04 ger en separat felvy för historiken och hämtar nya händelser efter återkallning och leveransuppdatering. UI-07 flyttar tangentbordsfokus till mottagarsteget.
+
+UI-32, UI-40 och UI-41 visar inbjudans roll och tidsfrist, behåller föregående inbjudningslänk vid en senare misslyckad begäran och visar tomt sökresultat för kontakter. UI-49–51 ger fokus på mallnamnet, visar sparfel i dialogen och bekräftar borttagning. UI-34, UI-59, UI-60 och UI-67 visar mottagarstatus, uppdaterar mottagare och avtal tillsammans, visar utkastbesked endast för utkast och spärrar samtidiga leveransuppdateringar.
+
+`npm run verify` klarade 124 prov och produktionsbygget. Sju riktade Chromium-prov kördes med simulerade serversvar.
