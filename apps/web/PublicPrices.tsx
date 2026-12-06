@@ -1,30 +1,38 @@
+import { bounded } from './deadline';
 import React,{useEffect,useState} from 'react';
 
 export default function PublicPrices(){
  const [prices,setPrices]=useState<any[]>([]),[document,setDocument]=useState<any>(null);
  const [status,setStatus]=useState<'loading'|'ready'|'error'>('loading');
+ const [attempt,setAttempt]=useState(0);
  useEffect(()=>{
-   let active=true, version=0;
+   let active=true;
+   let request: AbortController | undefined;
    const refresh=async()=>{
-     const attempt=++version;
+     if (request) return;
+     const controller = new AbortController();
+     request = controller;
      try{
        const {supabase}=await import('./client');
-       const [d,p]=await Promise.all([supabase.rpc('al_public_document_price'),supabase.rpc('al_public_prices')]);
-       if(!active||attempt!==version)return;
+       const [d,p]=await bounded(Promise.all([
+         supabase.rpc('al_public_document_price').abortSignal(controller.signal),
+         supabase.rpc('al_public_prices').abortSignal(controller.signal),
+       ]), 'REQUEST_TIMEOUT', 25000);
+       if(!active)return;
        if(!d.error)setDocument(d.data);
        if(!p.error&&Array.isArray(p.data))setPrices(p.data);
        setStatus(d.error||p.error?'error':'ready');
-     }catch{if(active&&attempt===version)setStatus('error');}
+     }catch{if(active)setStatus('error');}finally{controller.abort();request=undefined;}
    };
    void refresh();
    const timer=setInterval(refresh,15000);
    window.addEventListener('focus',refresh);
-   return()=>{active=false;clearInterval(timer);window.removeEventListener('focus',refresh);};
- },[]);
+   return()=>{active=false;request?.abort();clearInterval(timer);window.removeEventListener('focus',refresh);};
+ },[attempt]);
  const money=(n:number)=>new Intl.NumberFormat('sv-SE',{style:'currency',currency:'SEK'}).format(n/100);
  return <section className="public-section"><h2>Priser</h2>
    {status==='loading'&&<p role="status">Hämtar aktuella priser…</p>}
-   {status==='error'&&<p role="status">Alla priser kunde inte hämtas just nu.</p>}
+   {status==='error'&&<><p role="status">Alla priser kunde inte hämtas just nu.</p><button className="secondary" onClick={()=>{setStatus('loading');setAttempt(n=>n+1);}}>Hämta priser igen</button></>}
    {status==='ready'&&!document&&!prices.length&&<p>Kontakta oss för en offert.</p>}
    {document&&<article><h3>Per signerat dokument</h3><p><strong>{money(document.documentOre)}</strong> per PDF med {document.includedSigners} signerare inkluderade. Därefter {money(document.extraSignerOre)} per extra signerare.</p><p>Kostnaden registreras när alla har signerat och dokumentet är färdigställt.</p></article>}
    {(document||prices.length>0)&&<p>Priser i SEK exklusive moms. Beställning och betalning sker separat från kontoregistreringen.</p>}
