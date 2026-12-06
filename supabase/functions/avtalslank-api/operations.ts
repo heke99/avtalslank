@@ -1,3 +1,4 @@
+import { validSigningSecret } from '../../../packages/signing/src/links.ts';
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2.110.7';
 import { randomToken } from '../../../packages/crypto/src/tokens.ts';
 import { sha256Hex } from '../../../packages/crypto/src/hash.ts';
@@ -40,9 +41,13 @@ export async function operationsRoute(req: Request, path: string, db: SupabaseCl
             p_actor: identity.actor,
             p_key_hash: identity.keyHash,
             p_org: identity.keyHash ? null : id(identity.organizationId),
-            p_key_fingerprint: secret.length >= 64 ? await sha256Hex(secret) : null,
+            p_key_fingerprint: validSigningSecret(secret) ? await sha256Hex(secret) : null,
         });
-        return { data };
+        const method = data.methods.find((item: { method: string }) => item.method === 'email_approval');
+        const signingIssue = data.signingConfigured ? null : !validSigningSecret(secret)
+            ? 'SIGNING_DELIVERY_NOT_CONFIGURED' : !method?.enabled
+            ? 'SIGNING_METHOD_NOT_READY' : 'SIGNING_WORKER_NOT_READY';
+        return { data: { ...data, signingIssue } };
     }
     const reminder = path.match(/^\/v1\/envelopes\/([a-f0-9-]+)\/remind$/i);
     if (reminder && req.method === 'POST')
