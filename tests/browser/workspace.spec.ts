@@ -2536,7 +2536,7 @@ test("delivery history distinguishes recipients, provider references and pending
 });
 
 test("ordinary upload checks the total PDF limit before sending bytes", async ({ page }) => {
-  const draft = { id: editorEnvelopeId, organization_id: org, title: "Fullt avtal", status: "draft", generation: 1 };
+  const draft = { id: editorEnvelopeId, organization_id: org, title: "Fullt avtal", status: "draft", generation: 1, updated_at: "2026-12-03T10:00:00Z" };
   await workspace(page, [draft], [], [], [{
     id: editorDocId, envelope_id: editorEnvelopeId, organization_id: org,
     name: "Befintlig bilaga.pdf", byte_size: 52428799, status: "ready", page_count: 1,
