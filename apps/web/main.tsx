@@ -1324,6 +1324,9 @@ function EnvelopeDetail({
                   locked={locked}
                   action={action}
                   reload={reloadAfterEdit}
+                  onRescan={result => setDocuments(current => current.map(document =>
+                    document.id === result.id ? {...document,status:result.status,page_count:null} : document
+                  ))}
                   busy={busy}
                 />
                 <span className="file-icon">

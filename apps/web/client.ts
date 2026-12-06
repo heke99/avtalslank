@@ -76,6 +76,7 @@ export const friendlyError = (message: string) =>
     ACCESS_DENIED: "Du saknar behörighet till företaget.",
     ADMIN_REQUIRED: "Endast ägare och administratör får göra detta.",
     VERSION_CONFLICT: "Uppgifterna har ändrats. Hämta den senaste versionen innan du sparar.",
+    DOCUMENT_SCAN_NOT_RETRYABLE: "Det går inte att starta om den här dokumentkontrollen.",
     DOCUMENT_SCAN_REQUIRED: "Dokumentkontrollen är inte klar ännu.",
     SIGNING_METHOD_NOT_READY:
       "Metoden är inte tillgänglig för ditt företag. Välj en annan metod eller kontakta support.",

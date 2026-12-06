@@ -917,6 +917,23 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
       await db.exec("reset role");
       assert.equal((await one("select count(*)::int n from al_private.jobs where document_id=$1",[docId])).n,1);
       assert.equal((await one("select count(*)::int n from public.al_events where envelope_id=$1 and kind='document.uploaded' and metadata->>'document_id'=$2",[connected,docId])).n,1);
+      await db.query("update public.al_documents set status='rejected',scan_report='{\"pdf\":\"FAIL\"}' where id=$1",[docId]);
+      await db.query("update al_private.jobs set status='completed' where document_id=$1",[docId]);
+      const retryScan = () => one("select public.al_retry_document_scan($1,$2,$3) data",[oa,connected,docId]);
+      await actor(a);
+      await assert.rejects(retryScan(),/DOCUMENT_SCAN_NOT_RETRYABLE/);
+      await db.exec("reset role");
+      await db.query("update public.al_documents set scan_report=null where id=$1",[docId]);
+      await db.query("update al_private.jobs set status='failed',attempts=5,last_error='SCANNER_UNAVAILABLE' where document_id=$1",[docId]);
+      await actor(b);
+      await assert.rejects(retryScan(),/ACCESS_DENIED/);
+      await actor(a);
+      assert.equal((await retryScan()).data.status,"pending_scan");
+      assert.equal((await retryScan()).data.status,"pending_scan");
+      await db.exec("reset role");
+      assert.deepEqual(await one("select status,attempts,last_error from al_private.jobs where document_id=$1",[docId]),
+        {status:"pending",attempts:0,last_error:null});
+      assert.equal((await one("select count(*)::int n from public.al_events where envelope_id=$1 and kind='document.scan_retried'",[connected])).n,1);
       await db.query(
         "update public.al_documents set status='ready',page_count=1 where id=$1",
         [docId],

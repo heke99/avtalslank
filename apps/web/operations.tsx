@@ -5,6 +5,7 @@ import {activityLabel} from "../../packages/domain/src/activity";
 import React, { useEffect, useState } from "react";
 import { supabase, rpc } from "./client";
 import {
+  documentProcessingFailed,
   methodLabels,
   type SigningMethod,
 } from "../../packages/domain/src/index.ts";
@@ -163,6 +164,7 @@ export function DocumentTools({
   locked,
   action,
   reload,
+  onRescan,
   busy,
 }: {
   orgId: string;
@@ -171,12 +173,14 @@ export function DocumentTools({
     id: string;
     name: string;
     status: string;
+    scan_report?: unknown;
     storage_path: string;
     sha256: string;
   };
   locked: boolean;
   action: Action;
   reload: () => Promise<void>;
+  onRescan: (document: {id: string; status: string}) => void;
   busy: boolean;
 }) {
   const [preview, setPreview] = useState<string | null>(null);
@@ -212,6 +216,18 @@ export function DocumentTools({
       >
         Förhandsvisa PDF
       </button>
+      {!locked && documentProcessingFailed(d) && (
+        <button type="button" className="secondary" disabled={busy} onClick={() =>
+          action(async () => {
+            const document = await rpc<{id: string; status: string}>("al_retry_document_scan", {
+              p_org: orgId,
+              p_envelope: envelopeId,
+              p_id: d.id,
+            });
+            onRescan(document);
+          })
+        }>Försök kontrollera PDF igen</button>
+      )}
       {!locked && (
         <button
           className="secondary"

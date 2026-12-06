@@ -755,6 +755,28 @@ test('a lost document registration response can be retried without uploading the
   expect(uploads).toBe(1);
 });
 
+test('a technical document failure can be requeued without replacing the PDF',async({page})=>{
+  await workspace(page);
+  const technical={id:'technical-document',name:'tekniskt-fel.pdf',byte_size:500,status:'rejected',scan_report:null};
+  const rejected={id:'rejected-document',name:'avvisad.pdf',byte_size:500,status:'rejected',scan_report:{pdf:'FAIL'}};
+  let current=technical;
+  await page.route('**/rest/v1/al_documents*',route=>route.fulfill({json:[current,rejected]}));
+  await page.route('**/rest/v1/rpc/al_retry_document_scan',route=>{
+    expect(route.request().postDataJSON().p_id).toBe(technical.id);
+    current={...technical,status:'pending_scan'};
+    return route.fulfill({json:current});
+  });
+  await page.getByRole('button',{name:'Nytt avtal',exact:true}).click();
+  await page.getByLabel('Avtalets namn').fill('Kontrollera igen');
+  await page.getByRole('button',{name:'Skapa avtal',exact:true}).click();
+  const technicalRow=page.locator('.list-row').filter({hasText:technical.name});
+  const rejectedRow=page.locator('.list-row').filter({hasText:rejected.name});
+  await expect(rejectedRow).toContainText('Dokumentet kunde inte godkännas');
+  await expect(rejectedRow.getByRole('button',{name:'Försök kontrollera PDF igen'})).toHaveCount(0);
+  await technicalRow.getByRole('button',{name:'Försök kontrollera PDF igen'}).click();
+  await expect(technicalRow).toContainText('Väntar på dokumentkontroll');
+});
+
 test('key creation, filtering, atomic rotation presentation and bulk revocation',async({page})=>{
  await workspace(page);await page.getByRole('button',{name:'API & integration',exact:true}).click();
  await expect(page.getByRole('button',{name:'Återkalla alla nycklar',exact:true})).toBeEnabled();

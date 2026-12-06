@@ -72,7 +72,7 @@ export function signingReadiness(
   const issues: string[] = [];
   if (!documents.length) issues.push("Lägg till minst en PDF.");
   if (documents.some(documentProcessingFailed))
-    issues.push("Dokumentkontrollen misslyckades tekniskt. Försök med en ny uppladdning eller kontakta support.");
+    issues.push("Dokumentkontrollen misslyckades tekniskt. Försök kontrollera filen igen under Dokument.");
   if (documents.some((d) => d.status === "rejected" && !documentProcessingFailed(d)))
     issues.push("En PDF underkändes. Byt ut den under Dokument.");
   if (documents.some((d) => d.status !== "ready" && d.status !== "rejected"))
