@@ -49,7 +49,28 @@ async function workspace(page: Page, initialEnvelopes:Array<Record<string,unknow
     else if(path.endsWith('/contacts/imports')){
       if(req.method()==='POST'){const b=req.postDataJSON();let receipt=contactImports.find(i=>i.requestId===b.requestId);if(!receipt){let created=0,skipped=0;for(const row of b.rows){if(contacts.some(c=>c.email===row.email))skipped++;else{contacts.push({...row,id:crypto.randomUUID(),version:1,archived:false});created++;}}receipt={requestId:b.requestId,createdAt:new Date().toISOString(),result:{requestId:b.requestId,total:b.rows.length,created,skipped,archivedSkipped:0}};contactImports.unshift(receipt);}value={data:receipt.result};}else value={data:contactImports};
     }else if(path.endsWith('/security/keys')){
-      if(req.method()==='POST'){const b=req.postDataJSON();if(b.action==='revoke_all'){keys=keys.map(k=>({...k,revoked_at:new Date().toISOString()}));value={data:{count:keys.length}};}else{const old=keys.find(k=>k.id===b.id);if(old)old.revoked_at=new Date().toISOString();const k={id:crypto.randomUUID(),name:old?.name??b.name,prefix:'al_live_0123abcd',scopes:old?.scopes??b.scopes,expires_at:old?.expires_at??new Date(Date.now()+b.expiryDays*86400000).toISOString(),last_used_at:null,revoked_at:null,created_at:new Date().toISOString()};keys=[k,...keys];value={data:{...k,key:'al_live_ui-only-test-key'}};}}else value={data:keys};
+      if (req.method() === "POST") {
+        const body = req.postDataJSON();
+        const key = keys.find(item => item.id === body.id);
+        if (body.action === "revoke_all") {
+          keys = keys.map(item => ({ ...item, revoked_at: new Date().toISOString() }));
+          value = { data: { count: keys.length } };
+        } else if (body.action === "confirm_rotation") {
+          const prior = keys.find(item => item.id === key.rotates_key_id);
+          prior.revoked_at = new Date().toISOString();
+          key.rotates_key_id = null;
+          value = { data: { confirmed: true } };
+        } else {
+          const next = {
+            id: crypto.randomUUID(), name: key?.name ?? body.name, prefix: "al_live_0123abcd",
+            scopes: key?.scopes ?? body.scopes, expires_at: key?.expires_at ?? new Date(Date.now() + body.expiryDays*86400000).toISOString(),
+            last_used_at: null, revoked_at: null, created_at: new Date().toISOString(),
+            rotates_key_id: body.action === "stage_rotation" ? key.id : null,
+          };
+          keys = [next, ...keys];
+          value = { data: { ...next, key: "al_live_ui-only-test-key" } };
+        }
+      } else value = { data: keys };
     }else if(path.endsWith('/account/legal')){if(req.method()==='POST')legalAccepted=true;value={data:{document:{version:'2026-11-17',sha256:'a'.repeat(64),url:'/legal/2026-11-17/villkor.html'},accepted:legalAccepted,acceptedAt:legalAccepted?'2026-11-16T12:00:00Z':null,history:legalAccepted?[{version:'2026-11-17',sha256:'a'.repeat(64),acceptedAt:'2026-11-16T12:00:00Z'}]:[]}};
     }else if(path.endsWith('/plan-preference')){if(req.method()==='POST'){const b=req.postDataJSON();planState={...planState,plan:b.plan,revision:planState.revision+1,updatedAt:new Date().toISOString()};}value={data:planState};
     }else if(path.endsWith('/team/invitations')){
@@ -915,14 +936,14 @@ test('a technical document failure can be requeued without replacing the PDF',as
   await expect(technicalRow).toContainText('Väntar på dokumentkontroll');
 });
 
-test('key creation, filtering, atomic rotation presentation and bulk revocation',async({page})=>{
+test('key creation, filtering, planned rotation and bulk revocation',async({page})=>{
  await workspace(page);await page.getByRole('button',{name:'API & integration',exact:true}).click();
  await expect(page.getByRole('button',{name:'Återkalla alla nycklar',exact:true})).toBeEnabled();
  await page.getByLabel('Nyckelnamn').fill('Lagersystem');await page.getByLabel('Giltighetstid').selectOption('30');await page.getByRole('button',{name:'Skapa API-nyckel',exact:true}).click();
  await expect(page.getByText('al_live_ui-only-test-key',{exact:true})).toBeVisible();await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:'.verification/security-keys-desktop.png',fullPage:true,animations:'disabled'});await page.setViewportSize({width:390,height:844});await expect.poll(()=>page.locator('.sidebar').evaluate(el=>el.getBoundingClientRect().right)).toBeLessThanOrEqual(0);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:'.verification/security-keys-mobile.png',fullPage:true,animations:'disabled'});await page.setViewportSize({width:1280,height:900});await page.getByRole('button',{name:'Jag har sparat nyckeln'}).click();await expect(page.getByText('al_live_ui-only-test-key',{exact:true})).toHaveCount(0);
- await page.getByLabel('Sök nyckel').fill('saknas');await expect(page.getByRole('button',{name:'Byt nyckel',exact:true})).toHaveCount(0);await page.getByLabel('Sök nyckel').fill('Lager');
- page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Byt nyckel',exact:true}).click();await expect(page.getByText('al_live_ui-only-test-key',{exact:true})).toBeVisible();await page.getByLabel('Nyckelstatus').selectOption('revoked');await expect(page.locator('.list-row small').filter({hasText:'Återkallad'})).toBeVisible();
- page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Återkalla alla nycklar',exact:true}).click();await page.getByLabel('Nyckelstatus').selectOption('active');await expect(page.getByRole('button',{name:'Byt nyckel',exact:true})).toHaveCount(0);
+ await page.getByLabel('Sök nyckel').fill('saknas');await expect(page.getByRole('button',{name:'Förbered nyckelbyte',exact:true})).toHaveCount(0);await page.getByLabel('Sök nyckel').fill('Lager');
+ await page.getByRole('button',{name:'Förbered nyckelbyte',exact:true}).click();await expect(page.getByText('al_live_ui-only-test-key',{exact:true})).toBeVisible();await page.reload();await expect(page.getByText('al_live_ui-only-test-key',{exact:true})).toHaveCount(0);page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Bekräfta nyckelbyte',exact:true}).click();await page.getByLabel('Nyckelstatus').selectOption('revoked');await expect(page.locator('.list-row small').filter({hasText:'Återkallad'})).toBeVisible();
+ page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Återkalla alla nycklar',exact:true}).click();await page.getByLabel('Nyckelstatus').selectOption('active');await expect(page.getByRole('button',{name:'Förbered nyckelbyte',exact:true})).toHaveCount(0);
 });
 test('terms acceptance is explicit, versioned and separate from plan interest and payment',async({page})=>{
  let legalPosts=0,planPosts=0;page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/account/legal'))legalPosts++;if(r.method()==='POST'&&r.url().includes('/plan-preference'))planPosts++;});
@@ -1012,7 +1033,7 @@ test("PDF template fields are placed, filled and exported in the agreement PDF",
 });
 
 test('template search and editor persist roles, required flags and page geometry',async({page})=>{
- await workspace(page,[],[],[editorTemplate,{...editorTemplate,id:'eeee5555-5555-4555-8555-555555555555',name:'Årsuppgifter',version:1}]);await page.getByRole('button',{name:'Mallar',exact:true}).click();await page.getByLabel('Sök fältmall').fill('finns inte');await expect(page.getByText('Inga fältmallar matchar sökningen.')).toBeVisible();await page.getByLabel('Sök fältmall').fill('Kunduppgifter');await expect(page.locator('.template-row')).toHaveCount(1);await page.getByLabel('Sortera fältmallar').selectOption('version');await page.locator('.template-row').click();
+ await workspace(page,[],[],[editorTemplate,{...editorTemplate,id:'eeee5555-5555-4555-8555-555555555555',name:'Årsuppgifter',version:1}]);await page.getByRole('button',{name:'Mallar',exact:true}).click();await page.getByLabel('Sök mall').fill('finns inte');await expect(page.getByText('Inga mallar matchar sökningen.')).toBeVisible();await page.getByLabel('Sök mall').fill('Kunduppgifter');await expect(page.locator('.template-row')).toHaveCount(1);await page.getByLabel('Sortera mallar').selectOption('version');await page.locator('.template-row').click();
  const dialog=page.getByRole('dialog',{name:'Redigera fältmall'});await dialog.getByLabel('Mottagarroll för fält 1').fill('Firmatecknare');await dialog.getByLabel('Obligatoriskt fält').check();await dialog.getByLabel('Sida',{exact:true}).fill('2');await dialog.getByLabel('x för mallfält 1').fill('25');
  await dialog.evaluate(el=>el.scrollTop=0);await page.screenshot({path:'.verification/template-editor-desktop.png',animations:'disabled'});await page.setViewportSize({width:390,height:844});expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await dialog.evaluate(el=>el.scrollTop=0);await page.screenshot({path:'.verification/template-editor-mobile.png',animations:'disabled'});
  let payload:any;page.on('request',r=>{if(r.url().endsWith('/al_save_template'))payload=r.postDataJSON();});await dialog.getByRole('button',{name:'Spara fältmall',exact:true}).click();await expect(dialog).toHaveCount(0);expect(payload.p_fields[0]).toMatchObject({recipientRole:'Firmatecknare',required:true,page:1,x:0.25});expect(payload.p_version).toBe(3);
@@ -2592,4 +2613,23 @@ test("adding a recipient appends after existing gapped positions", async ({ page
   await page.getByRole("button", { name: "Lägg till mottagare" }).click();
   expect((await saved).postDataJSON().p_position).toBe(4);
   await expect(page.getByText("Person 4", { exact: true })).toBeVisible();
+});
+
+test("templates distinguish reusable fields from PDF forms", async ({ page }) => {
+  const pdfTemplate = { ...editorTemplate, id: "pdf-template", name: "Avtalsblankett", pdf_path: org + "/templates/form.pdf" };
+  await workspace(page, [], [], [editorTemplate, pdfTemplate]);
+  await page.getByRole("button", { name: "Mallar", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Fältmallar" }).locator(".template-row")).toHaveCount(1);
+  await expect(page.getByRole("region", { name: "PDF-mallar" })).toContainText("Avtalsblankett");
+  await expect(page.getByText("2 av 2 mallar")).toBeVisible();
+});
+
+test("settings show a confirmed payment period from the backend", async ({ page }) => {
+  await workspace(page);
+  await page.route("**/rest/v1/rpc/al_my_payment_status", route => route.fulfill({
+    json: { model: "subscription", enabled: true, apiAccess: true, paidUntil: "2099-12-01T00:00:00Z" },
+  }));
+  await page.getByRole("button", { name: "Inställningar", exact: true }).click();
+  await expect(page.getByText("Aktiv betalperiod", { exact: true })).toBeVisible();
+  await expect(page.getByText("Ingen betalning aktiverad", { exact: true })).toHaveCount(0);
 });
