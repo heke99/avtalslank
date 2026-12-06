@@ -1162,7 +1162,19 @@ test('a late signing price from an older generation is discarded',async({page})=
   if(++calls>1)return r.fulfill({status:409,json:{error:{code:'PRICE_CHANGED'}}});
   await wait;return r.fulfill({json:{data:{documents:1,signers:1,unitOre:1000,totalOre:1000,hash:'a'.repeat(64)}}});
  });
- await page.route('**/v1/envelopes/'+editorEnvelopeId+'/party*',r=>r.fulfill({json:{data:{ok:true}}}));
+ let partySaved = false;
+ await page.route('**/v1/envelopes/'+editorEnvelopeId+'/party*',r=>{
+  partySaved = true;
+  return r.fulfill({json:{data:{ok:true}}});
+ });
+ await page.route("**/rest/v1/al_envelopes?**", route => {
+   if (!new URL(route.request().url()).searchParams.has("id")) return route.fallback();
+   return route.fulfill({ json: {
+     id: editorEnvelopeId, organization_id: org, title: "Mallavtal", message: "",
+     status: "draft", generation: partySaved ? 2 : 1, sequential: false, expires_days: 14,
+     updated_at: "2026-11-15T23:30:00Z",
+   } });
+ });
  await page.route('**/rest/v1/rpc/al_capabilities',r=>r.fulfill({json:[{method:'email_approval',enabled:true}]}));
  await page.reload();
  await page.getByRole('button',{name:'Öppna Mallavtal',exact:true}).click();
