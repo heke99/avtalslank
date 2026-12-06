@@ -38,54 +38,94 @@ export function fieldPosition(field: Box, geometry: PageGeometry, x: number, y: 
   };
 }
 
-export function PdfFieldPage({ path, source, page, onRendered }: {
+type PdfPreview = {
+  pdf: Awaited<PDFDocumentLoadingTask["promise"]>;
+  sizes: { width: number; height: number }[];
+};
+
+function startPdfPreview(path?: string, source?: Blob) {
+  let active = true;
+  let task: PDFDocumentLoadingTask | undefined;
+  async function load(): Promise<PdfPreview> {
+    let data = source;
+    if (!data) {
+      if (!path) throw Error("DOCUMENT_REQUIRED");
+      const result = await bounded(supabase.storage.from("al-documents").download(path));
+      if (result.error) throw result.error;
+      data = result.data;
+    }
+    const [pdfjs, { PDFDocument }, bytes] = await Promise.all([
+      import("pdfjs-dist"), import("pdf-lib"), data.arrayBuffer(),
+    ]);
+    const original = await PDFDocument.load(bytes);
+    if (!active) throw Error("PREVIEW_CLOSED");
+    const assets = "/assets/pdfjs-" + pdfjs.version + "/";
+    pdfjs.GlobalWorkerOptions.workerSrc = assets + "pdf.worker.min.mjs";
+    task = pdfjs.getDocument({
+      data: bytes, cMapUrl: assets + "cmaps/", standardFontDataUrl: assets + "standard_fonts/",
+      wasmUrl: assets + "wasm/", iccUrl: assets + "iccs/",
+    });
+    const pdf = await task.promise;
+    return { pdf, sizes: original.getPages().map(item => item.getSize()) };
+  }
+  return {
+    result: load(),
+    close() {
+      active = false;
+      void task?.destroy().catch(() => {});
+    },
+  };
+}
+
+export function createPdfPreviewCache() {
+  let current: { path: string; preview: ReturnType<typeof startPdfPreview> } | undefined;
+  function clear() {
+    current?.preview.close();
+    current = undefined;
+  }
+  return {
+    clear,
+    open(path: string) {
+      if (current?.path === path) return current.preview;
+      clear();
+      const entry = { path, preview: startPdfPreview(path) };
+      current = entry;
+      void entry.preview.result.catch(() => { if (current === entry) clear(); });
+      return entry.preview;
+    },
+  };
+}
+
+export function PdfFieldPage({ path, source, page, onRendered, cache }: {
   path?: string;
   source?: Blob;
   page: number;
   onRendered: (geometry: PageGeometry | undefined) => void;
+  cache?: ReturnType<typeof createPdfPreviewCache>;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const [preview, setPreview] = useState<{ pdf: Awaited<PDFDocumentLoadingTask["promise"]>; sizes: { width: number; height: number }[] }>();
+  const [preview, setPreview] = useState<PdfPreview>();
   const [loadError, setLoadError] = useState(false);
   const [renderError, setRenderError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [renderedPage, setRenderedPage] = useState<number>();
   useEffect(() => {
     let active = true;
-    let task: PDFDocumentLoadingTask | undefined;
+    const shared = cache && path && !source ? cache : undefined;
     onRendered(undefined);
     setLoadError(false);
     setPreview(undefined);
-    async function load() {
-      let data=source;
-      if (!data) {
-        if (!path) throw Error("DOCUMENT_REQUIRED");
-        const result=await bounded(supabase.storage.from("al-documents").download(path));
-        if (result.error) throw result.error;
-        data=result.data;
-      }
-      const [pdfjs, { PDFDocument }, bytes] = await Promise.all([
-        import("pdfjs-dist"),
-        import("pdf-lib"),
-        data.arrayBuffer(),
-      ]);
-      const original = await PDFDocument.load(bytes);
-      if (!active) return;
-      const assets = "/assets/pdfjs-" + pdfjs.version + "/";
-      pdfjs.GlobalWorkerOptions.workerSrc = assets + "pdf.worker.min.mjs";
-      task = pdfjs.getDocument({
-        data: bytes,
-        cMapUrl: assets + "cmaps/",
-        standardFontDataUrl: assets + "standard_fonts/",
-        wasmUrl: assets + "wasm/",
-        iccUrl: assets + "iccs/",
-      });
-      const pdf = await task.promise;
-      if (active) setPreview({ pdf, sizes: original.getPages().map(item => item.getSize()) });
-    }
-    void load().catch(() => { if (active) setLoadError(true); });
-    return () => { active = false; void task?.destroy().catch(() => {}); };
-  }, [path, source, attempt, onRendered]);
+    const loading = shared && path ? shared.open(path) : startPdfPreview(path, source);
+    void loading.result.then(result => {
+      if (active) setPreview(result);
+    }).catch(() => {
+      if (active) setLoadError(true);
+    });
+    return () => {
+      active = false;
+      if (!shared) loading.close();
+    };
+  }, [path, source, attempt, onRendered, cache]);
   useEffect(() => {
     let active = true;
     let render: RenderTask | undefined;
@@ -116,7 +156,7 @@ export function PdfFieldPage({ path, source, page, onRendered }: {
     {renderedPage !== page && !loadError && !renderError && <p className="pdf-field-error" role="status">Visar PDF-sidan…</p>}
     {(loadError || renderError) && <div className="pdf-field-error" role="alert">
       <p>PDF-sidan kunde inte visas.</p>
-      <button className="secondary" type="button" onClick={() => setAttempt(n => n + 1)}>Försök öppna PDF igen</button>
+      <button className="secondary" type="button" onClick={() => { if (renderError) cache?.clear(); setAttempt(n => n + 1); }}>Försök öppna PDF igen</button>
     </div>}
   </>;
 }
