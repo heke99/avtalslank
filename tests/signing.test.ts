@@ -349,3 +349,21 @@ test("finalization flattens existing form values without changing the original",
   assert.equal((await PDFDocument.load(original)).getForm().getTextField("Amount").getText(), "123");
   assert.deepEqual((await PDFDocument.load(final.bytes)).getForm().getFields(), []);
 });
+
+test("fields stay inside cropped visible pages at every quarter-turn rotation", async () => {
+  const { degrees } = await import("pdf-lib");
+  for (const angle of [0, 90, 180, 270]) {
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([600, 800]);
+    page.setMediaBox(25, 30, 600, 800);
+    page.setCropBox(145, 190, 360, 480);
+    page.setRotation(degrees(angle));
+    const bytes = await pdf.save(), digest = await sha256Hex(bytes);
+    const visible = { ...field, x: 0.3, y: 0.25, width: 0.25, height: 0.05 };
+    const generated = await finalPdf(bytes, digest, [visible], { [visible.id]: "Svenskt namn ÅÄÖ" }, visible.documentId);
+    assert.equal((await PDFDocument.load(generated.bytes)).getPage(0).getRotation().angle, angle);
+    assert.equal(await sha256Hex(bytes), digest);
+    await assert.rejects(finalPdf(bytes, digest, [{ ...visible, x: 0.75 }], { [visible.id]: "Utanför" }, visible.documentId), /FIELD_OUTSIDE_PAGE/);
+    await assert.rejects(finalPdf(bytes, digest, [visible], { [visible.id]: "x".repeat(500) }, visible.documentId), /FIELD_TEXT_OVERFLOW/);
+  }
+});
