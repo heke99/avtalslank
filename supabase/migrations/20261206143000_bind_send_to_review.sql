@@ -52,6 +52,29 @@ begin
    if q->>'hash' is distinct from p_payload->>'priceHash' then
    $body$);
  if revised = original then raise exception 'REVIEW_SEND_PATCH_FAILED'; end if;
+ original := revised;
+ revised := replace(original,
+   'update al_private.signing_cases set price_quote=q where envelope_id=p_envelope;',
+   $body$
+   update al_private.signing_cases set price_quote=q||jsonb_build_object('reviewBound',true)
+   where envelope_id=p_envelope and organization_id=o;
+   $body$);
+ if revised = original then raise exception 'REVIEW_VERSION_PATCH_FAILED'; end if;
+ original := revised;
+ revised := replace(original,
+   'if p_action=''send'' and not existing then',
+   $body$
+ if p_action='send' and existing then
+   select price_quote into strict q from al_private.signing_cases
+   where envelope_id=p_envelope and organization_id=o;
+   if q->'reviewBound'='true'::jsonb then
+     if q->'generation' is distinct from p_payload->'generation' then raise exception 'VERSION_CONFLICT'; end if;
+     if q->>'hash' is distinct from p_payload->>'priceHash' then raise exception 'PRICE_CHANGED'; end if;
+   end if;
+ end if;
+ if p_action='send' and not existing then
+   $body$);
+ if revised = original then raise exception 'REVIEW_REPLAY_PATCH_FAILED'; end if;
  execute revised;
 end
 $migration$;

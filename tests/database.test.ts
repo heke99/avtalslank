@@ -1474,6 +1474,8 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         const started: any = await route("send", { generation: 2,priceHash:quote.hash });
         assert.equal(started.data.status, "sent");
         assert.deepEqual(await route("send",{generation:2,priceHash:quote.hash}),started);
+        await assert.rejects(route("send",{generation:2,priceHash:"different-review"}),/PRICE_CHANGED/);
+        await assert.rejects(route("send",{generation:3,priceHash:quote.hash}),/VERSION_CONFLICT/);
         await db.exec("reset role");
         await db.query(
           "update al_private.signing_outbox set status='cancelled' where envelope_id<>$1 or kind='webhook'",
