@@ -978,6 +978,18 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
           .generation,
         2,
       );
+      await assert.rejects(flow(connected, "fields", { generation: 2, fields: [
+        field, {...field,id:crypto.randomUUID(),recipientId:second},
+      ] }), /FIELD_OVERLAP/);
+      await db.exec("reset role");
+      await db.query("update public.al_documents set scan_report=jsonb_build_object('pageBounds',jsonb_build_array(jsonb_build_object('x',0.15,'y',0.15,'width',0.7,'height',0.7))) where id=$1",[docId]);
+      await service();
+      await assert.rejects(flow(connected, "fields", { generation: 2, fields: [field] }), /FIELD_OUTSIDE_PAGE/);
+      await db.exec("reset role");
+      await db.query("update public.al_documents set scan_report=null where id=$1",[docId]);
+      await service();
+      const retry = await flow(connected, "fields", { generation: 1, fields: [field] });
+      assert.equal(retry.generation, 2);
       await assert.rejects(
         flow(connected, "fields", { generation: 1, fields: [] }),
         /VERSION_CONFLICT/,
@@ -1675,6 +1687,7 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
             assert.ok(read.data);
             if (action === "deliveries") assert.ok(read.data.some((delivery: any) => delivery.recipient_name));
           }
+          assert.ok((await one("select public.al_document_quote($1,null,$2,$3) data", [a, oa, envelope.id])).data.hash);
           const locks = await one("select count(*)::int as count from pg_locks where pid=pg_backend_pid() and relation='public.al_envelopes'::regclass and mode='RowShareLock'");
           assert.equal(locks.count, 0);
         } finally {
@@ -2145,7 +2158,7 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     const doc={id:crypto.randomUUID(),status:'ready',page_count:2};await db.exec('reset role');await db.query("insert into public.al_documents(id,organization_id,envelope_id,name,storage_path,sha256,byte_size,status,page_count) values($1,$2,$3,'editor.pdf',$4,$5,5,'ready',2)",[doc.id,oa,e.id,oa+'/'+e.id+'/'+doc.id+'/original.pdf','a'.repeat(64)]);
     const copied=applyTemplate(template,doc,{Kund:recipient.id},[recipient],[]);await service();let current=(await flow(e.id,'read')).envelope;
     const saved=await flow(e.id,'fields',{generation:current.generation,fields:copied});assert.equal(saved.fields[0].required,false);assert.equal(saved.fields[0].page,1);assert.notEqual(saved.fields[0].id,source[0].id);
-    await assert.rejects(flow(e.id,'fields',{generation:current.generation,fields:copied}),/VERSION_CONFLICT/);
+    assert.equal((await flow(e.id,'fields',{generation:current.generation,fields:copied})).generation,saved.generation);
     await assert.rejects(flow(e.id,'fields',{generation:saved.generation,fields:[{...copied[0],recipientId:b}]}),/INVALID_FIELD_ASSIGNMENT/);
     await assert.rejects(db.query("select public.al_flow_command($1,null,$2,$3,'fields',$4)",[b,ob,e.id,{generation:saved.generation,fields:copied}]),/ENVELOPE_NOT_FOUND/);
     await actor(a);await one('select public.al_save_template($1,$2,$3,$4,$5) data',[oa,'Changed editor template',[{...source[0],label:'Changed role text'}],template.id,template.version]);
@@ -2409,7 +2422,23 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     await actor(a);
     await assert.rejects(db.query('select public.al_save_pdf_template($1,$2,$3,$4)',[oa,'Test PDF',fields,path]),/UPLOAD_NOT_FOUND/);
     await db.query("insert into storage.objects(bucket_id,name) values('al-documents',$1)",[path]);
+    await assert.rejects(db.query('select public.al_save_pdf_template($1,$2,$3,$4)',[oa,'Test PDF',fields,path]),/DOCUMENT_SCAN_REQUIRED/);
+    const digest="b".repeat(64);
+    const pending=await one("select public.al_request_template_scan($1,$2,$3,100) data",[oa,path,digest]);
+    assert.equal(pending.data,"pending");
+    await service();
+    const planned=(await one("select public.al_claim_template_scan() data")).data;
+    assert.equal(planned.path,path);
+    await assert.rejects(db.query("select public.al_finish_template_scan($1,$2,'ready',1)",[path,crypto.randomUUID()]),/LEASE_LOST/);
+    await db.query("select public.al_finish_template_scan($1,$2,'ready',1)",[path,planned.lease]);
+    await actor(a);
+    await assert.rejects(db.query('select public.al_save_pdf_template($1,$2,$3,$4)',[oa,'Out of bounds',[{...fields[0],page:2}],path]),/INVALID_TEMPLATE_LAYOUT/);
     const saved=(await one('select public.al_save_pdf_template($1,$2,$3,$4) data',[oa,'Test PDF',fields,path])).data;
+    assert.equal((await one('select public.al_save_pdf_template($1,$2,$3,$4) data',[oa,'Test PDF',fields,path])).data.id,saved.id);
+    await assert.rejects(db.query('select public.al_save_template($1,$2,$3,$4,$5)',[
+      oa,'Wrong editor',[{...fields[0],recipientRole:'Kund'}],saved.id,saved.version,
+    ]),/TEMPLATE_PDF_EDITOR_REQUIRED/);
+
     assert.equal(saved.pdf_path,path);
     assert.equal((await one("select count(*)::int n from storage.objects where name=$1",[path])).n,1);
     await actor(b);
@@ -2625,6 +2654,18 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     const invites=(await one("select public.al_team_command($1,$2,'list') data",[a,workspace])).data;
     assert.equal(invites.length,200);
     assert.ok(invites.some((invitation:any) => invitation.email==="pending-boundary@example.invalid"));
+  });
+  await t.test("a lost draft creation response retains one draft and rejects a different title", async () => {
+    await actor(a);
+    const id = crypto.randomUUID();
+    const create = (title: string) => one("select public.al_create_draft_once($1,$2,$3) data",[oa,id,title]);
+    const original = (await create("One draft only")).data;
+    assert.equal((await create("One draft only")).data.id,original.id);
+    await assert.rejects(create("Changed title"), /IDEMPOTENCY_CONFLICT/);
+    const saved = await one("select count(*)::int as n from public.al_envelopes where organization_id=$1 and title='One draft only'",[oa]);
+    assert.equal(saved.n,1);
+    await actor(b);
+    await assert.rejects(create("One draft only"), /ACCESS_DENIED/);
   });
   await t.test("draft API updates use the existing optimistic edit without clearing omitted fields", async () => {
     await actor(a);
