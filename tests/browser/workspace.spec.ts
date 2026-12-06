@@ -2790,7 +2790,7 @@ test('saved contact import remains successful if the list needs a separate retry
     if (route.request().method() === "GET") return route.fulfill({ json: { data: [] } });
     imports++;
     breakRefresh = true;
-    return route.fulfill({ json: { data: {created:1,skipped:0,archivedSkipped:0} } });
+    return route.fulfill({ json: { data: {requestId:route.request().postDataJSON().requestId,created:1,skipped:0,archivedSkipped:0} } });
   });
   await page.getByRole("button", {name:"Företag & team"}).click();
   await page.getByLabel("CSV-fil med kontakter").setInputFiles({
@@ -3536,4 +3536,102 @@ test("account code request releases the UI after timeout and rejects a blank tri
   await page.getByRole("button",{name:"Spara nytt lösenord"}).click();
   await expect(page.getByRole("alert")).toContainText("Ange verifieringskoden från mejlet.");
   expect(passwordUpdates).toBe(0);
+});
+
+test("contact import detects comma and asks for explicit mapping of duplicate named columns", async ({page}) => {
+  await workspace(page);
+  await page.getByRole("button",{name:"Företag & team",exact:true}).click();
+  const file = page.getByLabel("CSV-fil med kontakter");
+  await file.setInputFiles({name:"komma.csv",mimeType:"text/csv",buffer:Buffer.from(
+    "Email address,Full name,Company name\nbert@example.invalid,Bertil,Bertils företag",
+  )});
+  await expect(page.getByLabel("CSV-avgränsare")).toHaveValue(",");
+  await expect(page.getByRole("cell",{name:"Bertil",exact:true})).toBeVisible();
+  await expect(page.getByRole("cell",{name:"Bertils företag",exact:true})).toBeVisible();
+  await file.setInputFiles({name:"två-epostkolumner.csv",mimeType:"text/csv",buffer:Buffer.from(
+    "Namn;E-post;E-post\nBertil;gammal@example.invalid;ny@example.invalid",
+  )});
+  const confirm = page.getByRole("button",{name:"Bekräfta kontaktimport"});
+  await expect(page.getByLabel("E-postkolumn")).toHaveValue("-1");
+  await expect(confirm).toBeDisabled();
+  await page.getByLabel("E-postkolumn").selectOption("2");
+  await expect(page.getByRole("cell",{name:"ny@example.invalid",exact:true})).toBeVisible();
+  await expect(confirm).toBeEnabled();
+});
+
+test("malformed contact import receipt remains retryable with the original reference", async ({page}) => {
+  await workspace(page);
+  const ids:string[] = [];
+  await page.route("**/v1/contacts/imports", route => {
+    const {requestId} = route.request().postDataJSON();
+    ids.push(requestId);
+    return route.fulfill({json:{data:{requestId,created:ids.length===1?2:1,skipped:0,archivedSkipped:0}}});
+  });
+  await page.getByRole("button",{name:"Företag & team",exact:true}).click();
+  await page.getByLabel("CSV-fil med kontakter").setInputFiles({
+    name:"underlag.csv",mimeType:"text/csv",buffer:Buffer.from("Namn;E-post\nPerson;person@example.invalid"),
+  });
+  const confirm = page.getByRole("button",{name:"Bekräfta kontaktimport"});
+  await confirm.click();
+  await expect(page.getByRole("alert")).toContainText("Tjänsten gav ett oväntat svar");
+  await expect(page.getByText("Import klar:",{exact:false})).toHaveCount(0);
+  await page.getByRole("button",{name:"Hämta importhistorik"}).click();
+  await expect(page.getByText("Ingen kontaktimport finns i historiken.")).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("Tjänsten gav ett oväntat svar");
+  await confirm.click();
+  await expect(page.getByText("Import klar: 1 nya",{exact:false})).toBeVisible();
+  expect(ids).toEqual([ids[0],ids[0]]);
+});
+
+test("late contact history read cannot replace the receipt returned after an import", async ({page}) => {
+  await workspace(page);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {release=resolve;});
+  let historyRequests = 0;
+  let requestId = "";
+  await page.route("**/v1/contacts/imports?**", async route => {
+    if (++historyRequests === 1) {
+      await gate;
+      return route.fulfill({json:{data:[]}});
+    }
+    return route.fulfill({json:{data:[{requestId,createdAt:"2026-12-03T10:00:00Z",
+      result:{requestId,created:1,skipped:0,archivedSkipped:0}}]}});
+  });
+  await page.route("**/v1/contacts/imports", route => {
+    requestId = route.request().postDataJSON().requestId;
+    return route.fulfill({json:{data:{requestId,created:1,skipped:0,archivedSkipped:0}}});
+  });
+  await page.getByRole("button",{name:"Företag & team",exact:true}).click();
+  await page.getByRole("button",{name:"Hämta importhistorik"}).click();
+  await expect.poll(() => historyRequests).toBe(1);
+  await page.getByLabel("CSV-fil med kontakter").setInputFiles({
+    name:"underlag.csv",mimeType:"text/csv",buffer:Buffer.from("Namn;E-post\nPerson;person@example.invalid"),
+  });
+  await page.getByRole("button",{name:"Bekräfta kontaktimport"}).click();
+  await expect(page.getByText("1 nya, 0 överhoppade",{exact:false})).toBeVisible();
+  const response = page.waitForResponse(item => item.url().includes("/v1/contacts/imports?"));
+  release();
+  await (await response).finished();
+  await expect(page.getByText("1 nya, 0 överhoppade",{exact:false})).toBeVisible();
+});
+
+test("saved contact is confirmed even when the subsequent list refresh fails", async ({page}) => {
+  await workspace(page);
+  let writes = 0;
+  await page.route("**/rest/v1/rpc/al_save_contact", route => {
+    const body = route.request().postDataJSON();
+    writes++;
+    expect(body).toMatchObject({p_name:"Kontakt under sparning",p_email:"new@example.invalid"});
+    return route.fulfill({json:{id:"ee111111-1111-4111-8111-111111111111"}});
+  });
+  await page.route("**/rest/v1/rpc/al_list_workspace_contacts", route => writes
+    ? route.fulfill({status:400,json:{message:"READ_FAILED"}})
+    : route.fulfill({json:[]}));
+  await page.getByRole("button",{name:"Företag & team",exact:true}).click();
+  await page.getByLabel("Namn",{exact:true}).fill("Kontakt under sparning");
+  await page.getByLabel("E-post",{exact:true}).fill("new@example.invalid");
+  await page.getByRole("button",{name:"Spara kontakt",exact:true}).click();
+  await expect(page.getByText("Kontakten är sparad.",{exact:true})).toBeVisible();
+  await expect(page.getByText("Kontaktregistret kunde inte läsas in.",{exact:false})).toBeVisible();
+  expect(writes).toBe(1);
 });

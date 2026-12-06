@@ -37,3 +37,25 @@ API **v10 ACTIVE**; live health200, unauthenticated import history401. Vercel **
 All ten scoped parts complete and published. No real customer contact import, recipient email, provider signature or charge was performed. Browser mocks are separate from actual database role/tenant checks. Signing/payment readiness remains unchanged; dedicated runtime/scanner/sender, real Auth/provider acceptance tests and final processor/retention terms remain outside this verified contact release. Donor projects and original avtalslank.se/OPS DNS were not changed.
 
 Next exact work: dedicated runtime and sender provisioning, then controlled real account/signing acceptance. Preserve this importer’s skip-existing and current-authorization-before-replay guarantees. Extend the loaded500-contact list with server pagination before claiming whole-company export or search at larger volumes.
+
+## Kontaktregister, CSV och importkvitton
+
+| Fynd | Rättning |
+| --- | --- |
+| 1. En kommaseparerad fil kan kräva ett manuellt omval innan förhandsgranskningen visas | Importen provar den andra avgränsaren när den förvalda inte ger en användbar tabell. |
+| 2. Dubbla rubriker för e-post kan välja fel adresskolumn | Tvetydiga rubriker kräver ett aktivt kolumnval. |
+| 3. En fil som tolkas som en enda kolumn ger ett otydligt mappningsfel | Vyn förklarar att namn och e-post behöver egna kolumner och visar avgränsarvalet. |
+| 4. En långsam filläsning ser ut som en tom import | Laddningsbesked visas medan filen läses och filnamnet visas när den är inläst. |
+| 5. Byte av avgränsare kan kasta resultatet från en redan bekräftad import | Den färdiga förhandsgranskningen låses tills användaren väljer en ny fil. |
+| 6. Användaren måste gå igenom varje rad för att upptäcka hur många poster som behöver rättas | Förhandsgranskningen visar antalet felaktiga poster tillsammans med radfelen. |
+| 7. Samtidiga klick kan skicka samma import flera gånger före nästa omritning | Bekräftelsen har ett omedelbart anropslås. |
+| 8. Ett felaktigt kvitto kan visas som genomförd import | Kvittot måste motsvara importreferensen och antalet poster. Vid avvikelse går samma underlag att prova igen. |
+| 9. En historikläsning kan radera felmeddelandet för ett osäkert importutfall | Importfel och historikfel har egna besked. |
+| 10. En sparad import med misslyckad omläsning saknar en egen återställningsväg | Kontaktlistan kan hämtas om utan att importen körs igen. |
+| 11. En tidigare historikläsning kan skriva över den nya importens kvitto | En omläsning efter import får företräde framför ett äldre historiksvar. |
+| 12. En tom eller trasig historik visas som en blank yta eller kan ge renderingsfel | Historiken hanterar tomt innehåll och kontrollerar svaret före visning. |
+| 13. En överlappande kontaktsida kan lägga till dubbla rader eller upprepa sidmarkören | Rader sammanförs på kontakt-ID och en upprepad sidmarkör avvisas. |
+| 14. Ett tomt kontaktregister utan sökord saknar ett eget besked | Registret skiljer tomt register, tomt arkivurval och sökning utan träff. |
+| 15. Ett bekräftat kontaktsparande kan se misslyckat ut om listan inte går att läsa om | Vyn bekräftar sparandet separat och erbjuder återförsök för listningen. |
+
+Verifieringen använder syntetiska CSV-filer och kontrollerade webbsvar. Serverns befintliga medlems-, arbetsyte- och importkontroller gäller för själva lagringen.
