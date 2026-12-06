@@ -9,13 +9,13 @@ type SignedAgreementRow = {
   signers?: {name?: string; email?: string; company?: string; registrationNumber?: string}[] | null;
 };
 type SignedPage = {items: SignedAgreementRow[]; nextCursor: string | null};
-type SignedSearchProps = {orgId?: string; admin?: boolean; onOpen?: (id: string) => void};
+type SignedSearchProps = {orgId?: string; admin?: boolean; onOpen?: (id: string) => void; onSearchStart?: () => void};
 
 export function SignedAgreementSearch(props: SignedSearchProps) {
   return <ScopedSignedAgreementSearch key={JSON.stringify([props.admin, props.orgId])} {...props}/>;
 }
 
-function ScopedSignedAgreementSearch({orgId, admin = false, onOpen}: SignedSearchProps) {
+function ScopedSignedAgreementSearch({orgId, admin = false, onOpen, onSearchStart}: SignedSearchProps) {
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<(SignedPage & {query: string}) | null>(null);
   const [pending, setPending] = useState<"search" | "more" | null>(null);
@@ -25,6 +25,7 @@ function ScopedSignedAgreementSearch({orgId, admin = false, onOpen}: SignedSearc
   async function search(more = false) {
     const cursor = more ? result?.nextCursor : null;
     if (inFlight.current || (more && !cursor) || (!admin && !orgId)) return;
+    onSearchStart?.();
     const applied = more ? result!.query : query.trim();
     if (applied && /^[- ]+$/.test(applied)) {
       setError("Sök efter ett namn, en e-postadress, ett avtalsnamn eller ett organisationsnummer.");

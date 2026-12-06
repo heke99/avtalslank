@@ -13,7 +13,7 @@ import {templateList,validateTemplateFields} from "../../packages/editor/src/ind
 import {SecurityKeys,LegalAccount,PlanPreference} from "./AccountControls";
 import GettingStarted from "./GettingStarted";
 import {agreementCsv} from "../../packages/workspace/src/index";
-import {useAgreementPages, type AgreementSummary} from "./agreement-pages";
+import {agreementRows, useAgreementPages, type AgreementSummary} from "./agreement-pages";
 import {PublicSite} from "./PublicSite";
 import {publicPaths,selectedPlan,signupMetadata,plans,legalVersion} from "../../packages/public-site/src/index";
 import "./public.css";
@@ -248,25 +248,48 @@ function App() {
   const [agreementLoad, setAgreementLoad] = useState<{ orgId: string; error: string }>();
   const [templateError, setTemplateError] = useState("");
   const [overviewSummary, setOverviewSummary] = useState<AgreementSummary>();
+  const [summaryError, setSummaryError] = useState("");
+  const [overviewRefreshing, setOverviewRefreshing] = useState(false);
+  const [templateReady, setTemplateReady] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const [detailRead, setDetailRead] = useState<{id: string; origin: string; error?: string}>();
   const list = useAgreementPages<Envelope>({
     organizationId: orgId, query, status: statusFilter, from: dateFrom, to: dateTo, sort: agreementSort,
   }, view === "agreements" && !selected && !creating);
   const agreementsLoading = view === "agreements" ? list.loading : !!orgId && agreementLoad?.orgId !== orgId;
   const agreementError = view === "agreements" ? list.error : agreementLoad?.orgId === orgId ? agreementLoad.error : "";
   const [workspacePicker, setWorkspacePicker] = useState(false);
-  const returnAgreement = useRef<string | null>(null);
+  const returnAgreement = useRef<{id: string; title: boolean} | null>(null);
+  const openedFromTitle = useRef(false);
   const draftRequest = useRef<{ orgId: string; title: string; id: string } | undefined>(undefined);
   useEffect(() => {
-    if (selected || !returnAgreement.current) return;
-    const id = returnAgreement.current;
+    if (selected || agreementsLoading || !returnAgreement.current) return;
+    const {id,title} = returnAgreement.current;
     returnAgreement.current = null;
-    const trigger = document.querySelector<HTMLElement>(`[data-return-agreement="${CSS.escape(id)}"]`);
+    const attribute = title ? "data-agreement-title" : "data-return-agreement";
+    const trigger = document.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`);
     (trigger ?? document.getElementById("agreement-list-heading"))?.focus();
-  }, [selected]);
+  }, [selected, agreementsLoading, list.refreshing]);
   const mobileMenuButton = useRef<HTMLButtonElement>(null);
   const signedOpenRequest = useRef(0);
   const invalidDateRange = view === "agreements" && !!dateFrom && !!dateTo && dateFrom > dateTo;
+  function cancelDetailRead() {
+    signedOpenRequest.current++;
+    setDetailRead(undefined);
+  }
+  function changeAgreementFilter(change: () => void) {
+    cancelDetailRead();
+    setExportError("");
+    change();
+  }
+  function createAgreement() {
+    cancelDetailRead();
+    setNotice("");
+    setCreating(true);
+  }
   function resetAgreementFilters() {
+    cancelDetailRead();
+    setExportError("");
     setQuery("");
     setStatusFilter("");
     setDateFrom("");
@@ -286,8 +309,22 @@ function App() {
   }, [mobileMenu]);
   const org = orgs.find((o) => o.id === orgId);
   const displayedAgreements = view === "overview" ? envelopes : list.rows;
-  const totalAgreements = overviewSummary?.total ?? 0;
-  function exportAgreements(){const url=URL.createObjectURL(new Blob([agreementCsv(displayedAgreements,orgId,statusLabels)],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='avtalslank-avtal-'+orgId+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+  const totalAgreements = overviewSummary?.total;
+  const hasAgreementFilters = Boolean(query.trim() || statusFilter || dateFrom || dateTo);
+  const canExportAgreements = view === "agreements" && !agreementsLoading && !list.refreshing
+    && !invalidDateRange && !agreementError && displayedAgreements.length > 0;
+  function exportAgreements() {
+    if (!canExportAgreements) return;
+    setExportError("");
+    try {
+      const url = URL.createObjectURL(new Blob([agreementCsv(displayedAgreements,orgId,statusLabels)], {type:"text/csv;charset=utf-8"}));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "avtalslank-avtal-" + orgId + ".csv";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (reason) { setExportError("Avtalsexporten kunde inte hämtas. " + displayError(reason)); }
+  }
 
   const scope = useRef("");
   scope.current = `${session?.user.id ?? ""}:${orgId}`;
@@ -350,28 +387,40 @@ function App() {
     const requestedScope = scope.current;
     const isCurrent = () => scope.current === requestedScope && requestedVersion === reloadVersion.current;
     list.refresh();
+    setOverviewRefreshing(true);
+    setSummaryError("");
     await Promise.all([
-      Promise.all([
-        bounded(supabase.from("al_envelopes").select("*").eq("organization_id",orgId)
-          .order("updated_at",{ascending:false}).order("id",{ascending:false}).limit(5)),
-        rpc<AgreementSummary>("al_workspace_agreement_overview", {p_org:orgId}),
-      ]).then(([recent, summary]) => {
-        if (!isCurrent()) return;
-        if (recent.error) throw recent.error;
-        setEnvelopes((recent.data ?? []).slice(0, 5));
-        setOverviewSummary(summary);
-        setAgreementLoad({ orgId, error: "" });
-      }).catch(error => {
-        if (isCurrent()) setAgreementLoad({ orgId, error: displayError(error) });
-      }),
+      bounded(supabase.from("al_envelopes").select("*").eq("organization_id",orgId)
+        .order("updated_at",{ascending:false}).order("id",{ascending:false}).limit(5))
+        .then(recent => {
+          if (!isCurrent()) return;
+          if (recent.error) throw recent.error;
+          const rows = agreementRows<Envelope>(recent.data ?? [], orgId);
+          setEnvelopes([...new Map(rows.map(row => [row.id,row])).values()].slice(0,5));
+          setAgreementLoad({orgId,error:""});
+        }).catch(error => {
+          if (isCurrent()) setAgreementLoad({orgId,error:displayError(error)});
+        }),
+      rpc<AgreementSummary>("al_workspace_agreement_overview", {p_org:orgId})
+        .then(summary => {
+          if (!isCurrent()) return;
+          if (!summary || ![summary.total,summary.draft,summary.pending,summary.finalizing,summary.completed]
+            .every(count => Number.isSafeInteger(count) && count >= 0)) throw Error("INVALID_RESPONSE");
+          setOverviewSummary(summary);
+        }).catch(error => {
+          if (isCurrent()) setSummaryError(displayError(error));
+        }).finally(() => {
+          if (isCurrent()) setOverviewRefreshing(false);
+        }),
       bounded(supabase.from("al_templates").select("*").eq("organization_id",orgId).order("updated_at",{ascending:false}))
         .then(result => {
           if (!isCurrent()) return;
           if (result.error) throw result.error;
           setTemplates(result.data ?? []);
+          setTemplateReady(true);
           setTemplateError("");
         }).catch(error => {
-          if (isCurrent()) setTemplateError(displayError(error));
+          if (isCurrent()) {setTemplateReady(false); setTemplateError(displayError(error));}
         }),
       rpc<ProviderCapability[]>("al_capabilities", {}).then(result => {
         if (isCurrent()) setCapabilities(result);
@@ -387,14 +436,18 @@ function App() {
     setNewAgreementTitle("");
     setAgreementLoad(undefined);
     setOverviewSummary(undefined);
+    setSummaryError("");
+    setOverviewRefreshing(false);
+    setTemplateReady(false);
     setTemplateError("");
     setCapabilities(defaults);
     setEnvelopes([]);setTemplates([]);
     if (orgId) reload().catch(notify);
   }, [orgId]);
-  function openAgreement(envelope: Envelope, origin = view) {
+  function openAgreement(envelope: Envelope, origin = view, title = false) {
     if (envelope.organization_id !== orgId) return;
-    signedOpenRequest.current++;
+    cancelDetailRead();
+    openedFromTitle.current = title;
     const source = origin === "overview" ? "overview" : "agreements";
     const url = new URL("/app", location.origin);
     url.searchParams.set("avtal", envelope.id);
@@ -427,20 +480,23 @@ function App() {
     const request = ++signedOpenRequest.current;
     const requestedScope = scope.current;
     setNotice("");
+    setDetailRead({id,origin});
     try {
       const result = await bounded(supabase.from("al_envelopes")
         .select("*").eq("organization_id", orgId).eq("id", id).single());
       if (request !== signedOpenRequest.current || scope.current !== requestedScope) return;
       if (result.error) throw result.error;
-      openAgreement(result.data, origin);
+      if (result.data?.id !== id) throw Error("INVALID_RESPONSE");
+      openAgreement(agreementRows<Envelope>([result.data],orgId)[0], origin);
     } catch (error) {
-      if (request === signedOpenRequest.current && scope.current === requestedScope) notify(error);
+      if (request === signedOpenRequest.current && scope.current === requestedScope)
+        setDetailRead({id,origin,error:displayError(error)});
     }
   }
 
   function navigateWorkspace(nextView: string) {
     if (draftDirty && !confirm("Du har osparade ändringar. Vill du lämna utkastet?")) return;
-    signedOpenRequest.current++;
+    cancelDetailRead();
     linkedAgreement.current = null;
     clearAgreementRoute();
     setDraftDirty(false);
@@ -518,7 +574,7 @@ function App() {
             >
               <Icon size={19} />
               {label}
-              {id === "agreements" && totalAgreements > 0 && (
+              {id === "agreements" && !summaryError && (totalAgreements ?? 0) > 0 && (
                 <span className="nav-count">{totalAgreements}</span>
               )}
             </button>
@@ -658,7 +714,7 @@ function App() {
               backLabel={view === "overview" ? "Tillbaka till översikt" : "Tillbaka till avtal"}
               back={() => {
                 if(draftDirty&&!confirm('Du har osparade ändringar. Vill du lämna utkastet?'))return;
-                returnAgreement.current = selected.id;
+                returnAgreement.current = {id:selected.id,title:openedFromTitle.current};
                 clearAgreementRoute();
                 setDraftDirty(false);setSelected(null);
                 reload().catch(notify);
@@ -707,15 +763,22 @@ function App() {
                 {["overview", "agreements"].includes(view) && (
                   <button
                     className="primary"
-                    onClick={() => {setNotice("");setCreating(true);}}
+                    onClick={createAgreement}
                   >
                     <Plus size={18} />
                     Nytt avtal
                   </button>
                 )}
               </div>
-              {view === "overview" && !agreementsLoading && !agreementError && <GettingStarted key={orgId} orgId={orgId} envelopes={totalAgreements} templates={templates.length} personal={org?.kind === "personal"} open={navigateWorkspace} createDraft={() => setCreating(true)}/>}
-              {view === "overview" && !agreementsLoading && !agreementError && (
+              {view === "overview" && overviewSummary && !summaryError && templateReady && !agreementError &&
+                <GettingStarted key={orgId} orgId={orgId} envelopes={overviewSummary.total} templates={templates.length}
+                  personal={org?.kind === "personal"} open={navigateWorkspace} createDraft={createAgreement}/>}
+              {view === "overview" && overviewRefreshing && !overviewSummary && <p aria-live="polite">Läser in avtalssammanfattningen…</p>}
+              {view === "overview" && summaryError && <div role="alert" className="alert">
+                Avtalssammanfattningen kunde inte läsas in. {summaryError}{" "}
+                <button className="secondary" disabled={overviewRefreshing} onClick={() => void reload()}>Uppdatera avtalssammanfattningen</button>
+              </div>}
+              {view === "overview" && overviewSummary && !summaryError && (
                 <>
                   <div className="stats">
                     {[
@@ -771,7 +834,7 @@ function App() {
                           ? "Senaste avtal"
                           : "Avtalsöversikt"}
                       </h2>
-                      {!agreementsLoading && !agreementError && <p>{totalAgreements} avtal i arbetsytan</p>}
+                      {!agreementsLoading && !agreementError && totalAgreements !== undefined && !summaryError && <p>{totalAgreements} avtal i arbetsytan</p>}
                     </div>
                     {view === "overview" ? (
                       <button
@@ -784,7 +847,7 @@ function App() {
                       <>
                         <label>
                           Status
-                          <select aria-label="Filtrera avtal efter status" value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}>
+                          <select aria-label="Filtrera avtal efter status" value={statusFilter} onChange={e=>changeAgreementFilter(() => setStatusFilter(e.target.value))}>
                             <option value="">Alla statusar</option>
                             {Object.entries(statusLabels).map(([v,l])=><option key={v} value={v}>{l}</option>)}
                           </select>
@@ -796,23 +859,48 @@ function App() {
                           placeholder="Sök på avtalstitel…"
                           maxLength={160}
                           value={query}
-                          onChange={(e) => setQuery(e.target.value)}
+                          onChange={e => changeAgreementFilter(() => setQuery(e.target.value))}
                         />
                       </label></>
                     )}
                   </div>
-                  {view==='agreements'&&<SignedAgreementSearch key={orgId} orgId={orgId} onOpen={openSignedAgreement}/>}
-                  {view==='agreements'&&<div className="agreement-controls"><label>Sortera avtal<select value={agreementSort} onChange={e=>setAgreementSort(e.target.value as typeof agreementSort)}><option value="latest">Senast uppdaterade</option><option value="oldest">Äldst uppdaterade</option><option value="title">Avtalsnamn A–Ö</option></select></label><label>Uppdaterad från<input type="date" value={dateFrom} onChange={e=>setDateFrom(e.target.value)}/></label><label>Uppdaterad till<input type="date" value={dateTo} onChange={e=>setDateTo(e.target.value)}/></label><button className="secondary" onClick={resetAgreementFilters}>Rensa filter</button><button className="secondary" disabled={!displayedAgreements.length} onClick={exportAgreements}>Exportera visade avtal (CSV)</button><p>{displayedAgreements.length} avtal på sidan. Upp till 100 rader kan visas och exporteras. Datum avser svensk tid.</p>{invalidDateRange&&<p role="alert">Fråndatum behöver vara före eller samma dag som tilldatum.</p>}</div>}
+                  {view==='agreements'&&<SignedAgreementSearch key={orgId} orgId={orgId} onOpen={openSignedAgreement} onSearchStart={cancelDetailRead}/>}
+                  {view === "agreements" && <div className="agreement-controls">
+                    <label>Sortera avtal<select value={agreementSort} onChange={event => {
+                      const sort = event.target.value as typeof agreementSort;
+                      changeAgreementFilter(() => setAgreementSort(sort));
+                    }}>
+                      <option value="latest">Senast uppdaterade</option>
+                      <option value="oldest">Äldst uppdaterade</option>
+                      <option value="title">Avtalsnamn A–Ö</option>
+                    </select></label>
+                    <label>Uppdaterad från<input type="date" value={dateFrom} aria-invalid={invalidDateRange}
+                      aria-describedby={invalidDateRange ? "agreement-date-error" : undefined}
+                      onChange={event => changeAgreementFilter(() => setDateFrom(event.target.value))}/></label>
+                    <label>Uppdaterad till<input type="date" value={dateTo} aria-invalid={invalidDateRange}
+                      aria-describedby={invalidDateRange ? "agreement-date-error" : undefined}
+                      onChange={event => changeAgreementFilter(() => setDateTo(event.target.value))}/></label>
+                    <button className="secondary" onClick={resetAgreementFilters}>Rensa filter</button>
+                    <button className="secondary" disabled={!canExportAgreements} onClick={exportAgreements}>Exportera visade avtal (CSV)</button>
+                    {!agreementsLoading && !agreementError && !invalidDateRange && <p>{displayedAgreements.length} avtal på sidan. Upp till 100 rader kan visas och exporteras. Datum avser svensk tid.</p>}
+                    {invalidDateRange && <p id="agreement-date-error" role="alert">Fråndatum behöver vara före eller samma dag som tilldatum.</p>}
+                    {exportError && <p role="alert">{exportError}</p>}
+                  </div>}
+                  {detailRead && (detailRead.error ? <div role="alert" className="alert">
+                    Avtalet kunde inte öppnas. {detailRead.error}{" "}
+                    <button className="secondary" onClick={() => void openSignedAgreement(detailRead.id,detailRead.origin)}>Försök öppna avtalet igen</button>
+                  </div> : <p aria-live="polite">Öppnar avtalet…</p>)}
+                  {view === "agreements" && list.refreshing && <p aria-live="polite">Uppdaterar avtalslistan…</p>}
                   {agreementsLoading ? <p role="status">Läser in avtal…</p> : agreementError ? (
                     <div className="alert" role="alert">
                       Avtalslistan kunde inte läsas in. {agreementError}
                       <button className="secondary" onClick={() => {if (view === "agreements") list.refresh(); else {setAgreementLoad(undefined);void reload();}}}>Försök igen</button>
                       {view === "agreements" && list.pageNumber > 1 && <button className="secondary" onClick={() => {
-                        signedOpenRequest.current++;
+                        cancelDetailRead();
                         list.goBack();
                       }}>Föregående sida</button>}
                     </div>
-                  ) : invalidDateRange ? null : totalAgreements === 0 && displayedAgreements.length === 0 && !query && !statusFilter && !dateFrom && !dateTo ? (
+                  ) : invalidDateRange ? null : displayedAgreements.length === 0 && (view === "overview" || (!hasAgreementFilters && totalAgreements === 0)) ? (
                     <Empty
                       icon={<FileText size={27} />}
                       title="Inga avtal ännu"
@@ -820,7 +908,7 @@ function App() {
                       action={
                         <button
                           className="secondary"
-                          onClick={() => {setNotice("");setCreating(true);}}
+                          onClick={createAgreement}
                         >
                           <Plus size={16} />
                           Skapa ditt första avtal
@@ -846,7 +934,8 @@ function App() {
                                 <td>
                                   <button
                                     className="file-title"
-                                    onClick={() => openAgreement(e)}
+                                    data-agreement-title={e.id}
+                                    onClick={() => openAgreement(e, view, true)}
                                   >
                                     <span className="file-icon">
                                       <FileText size={19} />
@@ -877,9 +966,9 @@ function App() {
                         </tbody>
                       </table>
                       {view==="agreements"&&(list.pageNumber>1||list.hasNext)&&<div className="actions">
-                        <button className="secondary" disabled={list.pageNumber===1} onClick={() => {signedOpenRequest.current++;list.goBack();}}>Föregående sida</button>
-                        <span>Sida {list.pageNumber}</span>
-                        <button className="secondary" disabled={!list.hasNext} onClick={() => {signedOpenRequest.current++;list.goNext();}}>Nästa sida</button>
+                        <button className="secondary" disabled={list.pageNumber===1} onClick={() => {cancelDetailRead();list.goBack();}}>Föregående sida</button>
+                        <span aria-live="polite">Sida {list.pageNumber}</span>
+                        <button className="secondary" disabled={!list.hasNext} onClick={() => {cancelDetailRead();list.goNext();}}>Nästa sida</button>
                       </div>}
                     </div>
                   )}
