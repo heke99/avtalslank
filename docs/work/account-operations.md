@@ -50,3 +50,25 @@ Web deployment dpl_13e4V9yeh8LiYSbrJTqza7hLMFh6 READY at that commit. Stable add
 Release verdict: this account/operations code is implemented and verified at the levels above. NOT a verified live signing service: Railway worker has no dedicated credentials/deployment, real ClamAV/Resend delivery is unverified, avtalslank.se sender is not configured, and BankID/Freja/drawn signing remain disabled. Email signing also remains disabled live. Real Auth enrollment/email verification/nonce delivery and project redirect/secure-password settings require controlled verification. No real recipient email, charge, provider signature or user-account MFA change was performed.
 
 Next exact work: provision Avtalslänk's own runtime/scanner/shared signing key and verified sender; configure Auth redirects and password protection; run controlled real account and signing flows. Activate each signing capability only after its actual delivery/evidence path passes. Billing remains unconfigured, with no selected subscription/document price or payment provider.
+
+## Inbjudningar, teamlistan och kontosäkerhet
+
+| Fynd | Rättning |
+| --- | --- |
+| 1. Två samtidiga klick kan starta samma konto- eller teamåtgärd före nästa omritning | Åtgärden låses direkt när den startar. |
+| 2. Ett läsfel i teamlistan saknar en egen väg tillbaka | Listan visar laddning, tomt läge och ett separat återförsök. |
+| 3. En lyckad inbjudan kan uppfattas som misslyckad när listan inte går att läsa om | Skapad länk och sparbekräftelse visas tillsammans med ett eventuellt listfel. |
+| 4. Ett ofullständigt svar kan skapa en oanvändbar inbjudningslänk i vyn | Vyn kontrollerar mottaget ID, token och giltighet före visning. |
+| 5. En återkallad länk kan ligga kvar för kopiering om listan inte går att läsa om | Länken tas bort direkt när återkallelsen bekräftas. |
+| 6. En öppen teamlista markerar en länk som aktiv efter att giltigheten gått ut | Fristen bevakas och kontrolleras även när fliken blir aktiv igen. |
+| 7. Ett ogiltigt giltighetsdatum visas som ett aktivt erbjudande | Raden visar att giltighetstid saknas och erbjuder ingen återkallelse av det oklara tillståndet. |
+| 8. Ett länkbyte i samma flik kan lämna tidigare inbjudan aktiv | Inbjudningssidan läser om token när fragmentet ändras. |
+| 9. En trasig uttrycklig länk kan ersättas av en äldre sparad inbjudan | Sparad inbjudan används endast när webbadressen saknar fragment. |
+| 10. Blockerad webbläsarlagring kan hindra en i övrigt giltig länk | Inbjudan fungerar i aktuell flik även när lagringen inte kan nås. |
+| 11. En sparad inbjudan kan ligga kvar som val i en öppen vy efter sin lokala frist | Vyn uppdateras vid fristen och rensar den gamla posten. |
+| 12. Ett sent svar från en tidigare inbjudan kan styra om sidan och rensa den senaste länken | Ett svar får bara styra om den fortfarande aktuella inbjudan. |
+| 13. En väntande begäran om verifieringskod eller kontoändring kan låsa vyn | Kontovyn har tidsgräns och visar när användaren behöver kontrollera utfallet. |
+| 14. Ett verifieringskodfält med enbart blanksteg skickas till Auth | Koden trimmas och tom inmatning förklaras i formuläret. |
+| 15. Koden och de nya lösenorden går att ändra medan en verifiering pågår | Inmatningen låses tills begäran har fått ett besked. |
+
+Servern avgör medlemskap, inbjudans giltighet, verifierad e-postadress och lösenordsändring. Webbläsarproven använder syntetiska konton och kontrollerade API-svar.
