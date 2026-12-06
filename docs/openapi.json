@@ -2176,7 +2176,16 @@
     "/v1/signer/evidence": {
       "post": {
         "summary": "Download the completed case evidence ZIP using an unexpired signed recipient link",
+        "description": "Streams the private ZIP by default. Range requests may return a partial response. Use transfer=direct in the JSON body to request a short-lived URL for a native download. The stored SHA-256 covers the complete archive.",
         "security": [],
+        "parameters": [
+          {
+            "name": "Range",
+            "in": "header",
+            "schema": { "type": "string" },
+            "example": "bytes=1048576-"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -2190,7 +2199,8 @@
                   "token": {
                     "type": "string",
                     "pattern": "^[a-f0-9]{64}$"
-                  }
+                  },
+                  "transfer": { "type": "string", "enum": ["direct"] }
                 }
               }
             }
@@ -2198,8 +2208,23 @@
         },
         "responses": {
           "200": {
-            "description": "Private evidence archive, verified against stored SHA-256",
+            "description": "Private evidence archive or a temporary direct download URL",
             "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": ["url", "sha256"],
+                      "properties": {
+                        "url": { "type": "string", "format": "uri" },
+                        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+                      }
+                    }
+                  }
+                }
+              },
               "application/zip": {
                 "schema": {
                   "type": "string",
@@ -2208,6 +2233,9 @@
               }
             }
           },
+          "206": { "description": "Partial evidence archive, with Content-Range" },
+          "416": { "description": "Invalid or unsatisfiable byte range" },
+          "401": { "description": "Invalid or expired recipient link" },
           "400": {
             "description": "Case incomplete, link revoked, expired or recipient not signed"
           }

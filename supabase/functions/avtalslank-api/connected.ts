@@ -1,3 +1,4 @@
+import { evidenceDownloadGrant, streamEvidenceArchive } from "./evidence-download.ts";
 import { z } from "zod";
 import { draftSchema } from "../../../packages/domain/src/index.ts";
 import { pdfAttachment, signedDocumentName } from "../../../packages/signing/src/download-name.ts";
@@ -114,7 +115,12 @@ export async function publicSigning(
     p_action: action === "evidence" ? "final" : action,
     p_payload: payload,
   });
-  if (action === "document" || action === "final" || action === "evidence") {
+  if (action === "evidence") {
+    return body.transfer === "direct"
+      ? { data: await evidenceDownloadGrant(db, data, "bevisarkiv.zip") }
+      : streamEvidenceArchive(db, data, req, "bevisarkiv.zip");
+  }
+  if (action === "document" || action === "final") {
     const { data: file, error } = await db.storage
       .from(action !== "document" ? "al-final-documents" : "al-documents")
       .download(action !== "document" ? data.path : data.storage_path);
@@ -124,8 +130,8 @@ export async function publicSigning(
       throw Error("ORIGINAL_CHANGED");
     return new Response(bytes, {
       headers: {
-        "Content-Type": action === "evidence" ? "application/zip" : "application/pdf",
-        "Content-Disposition": action === 'evidence' ? 'attachment; filename="bevisarkiv.zip"' : action === "final" ? pdfAttachment(data.filename ?? signedDocumentName(String(payload.documentId), [])) : 'inline; filename="document.pdf"',
+        "Content-Type": "application/pdf",
+        "Content-Disposition": action === "final" ? pdfAttachment(data.filename ?? signedDocumentName(String(payload.documentId), [])) : 'inline; filename="document.pdf"',
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
       },
@@ -279,12 +285,18 @@ export async function connectedRoute(
   }
   if (operation === "final" && req.method === "GET") {
     const result = await flow("download");
-    const documentId =
-      new URL(req.url).searchParams.get("documentId") ?? "evidence";
+    const parameters = new URL(req.url).searchParams;
+    const documentId = parameters.get("documentId") ?? "evidence";
     const file = result.files.find(
       (f: { documentId: string }) => f.documentId === documentId,
     );
     if (!file) throw Error("DOCUMENT_NOT_FOUND");
+    if (documentId === "evidence") {
+      if (parameters.get("transfer") !== "direct") return streamEvidenceArchive(db, file, req, "evidence.zip");
+      const filename = parameters.get("filename") ?? "evidence.zip";
+      if (!/^[\p{L}\p{N} _.()-]{1,140}\.zip$/u.test(filename)) throw Error("INVALID_BODY");
+      return { data: await evidenceDownloadGrant(db, file, filename) };
+    }
     const download = await db.storage
       .from("al-final-documents")
       .download(file.path);
@@ -294,12 +306,8 @@ export async function connectedRoute(
       throw Error("ORIGINAL_CHANGED");
     return new Response(bytes, {
       headers: {
-        "Content-Type":
-          documentId === "evidence" ? "application/zip" : "application/pdf",
-        "Content-Disposition":
-          documentId === "evidence"
-            ? 'attachment; filename="evidence.zip"'
-            : pdfAttachment(file.filename ?? signedDocumentName(documentId, [])),
+        "Content-Type": "application/pdf",
+        "Content-Disposition": pdfAttachment(file.filename ?? signedDocumentName(documentId, [])),
         "Cache-Control": "no-store",
       },
     });

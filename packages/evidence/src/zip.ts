@@ -203,7 +203,7 @@ function parseEvidenceZip(bytes: Uint8Array): readonly EvidenceZipInput[] {
     const dataStart = localNameStart + localNameLength + localExtraLength;
     const dataEnd = dataStart + compressedSize;
     if (dataEnd > centralOffset) throw new Error('EVIDENCE_ZIP_FILE_TRUNCATED');
-    const fileBytes = bytes.slice(dataStart, dataEnd);
+    const fileBytes = bytes.subarray(dataStart, dataEnd);
     if (crc32(fileBytes) !== expectedCrc) throw new Error(`CRC mismatch: ${path}`);
     files.push({ path, bytes: fileBytes });
     cursor = centralEnd;

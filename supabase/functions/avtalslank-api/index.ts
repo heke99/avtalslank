@@ -101,12 +101,12 @@ Deno.serve(async (req: Request) => {
     "X-Request-Id": requestId,
     "X-Content-Type-Options": "nosniff",
     Vary: "Origin",
-    "Access-Control-Expose-Headers":"X-Request-Id",
+    "Access-Control-Expose-Headers": "X-Request-Id, Content-Disposition, Content-Range, Accept-Ranges, X-Content-SHA256",
   };
   if (origin && allowedOrigins.has(origin)) {
     headers["Access-Control-Allow-Origin"] = origin;
     headers["Access-Control-Allow-Headers"] =
-      "authorization, apikey, content-type, idempotency-key, x-client-info";
+      "authorization, apikey, content-type, idempotency-key, x-client-info, range";
     headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
   }
   const response = (data: unknown, status = 200) =>

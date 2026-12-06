@@ -1346,6 +1346,22 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         },
       };
       const objects = new Map<string, Uint8Array>();
+      const previousFetch = globalThis.fetch;
+      let issuedGrants = 0;
+      globalThis.fetch = async (input, options) => {
+        const requested = new URL(String(input));
+        if (requested.origin !== "https://storage.example.invalid") return previousFetch(input, options);
+        const key = decodeURIComponent(requested.pathname.slice(1));
+        const source = objects.get(key);
+        if (!source) return new Response(null, { status: 404 });
+        const headers = new Headers({ "Accept-Ranges": "bytes" });
+        const range = new Headers(options?.headers).get("Range");
+        if (range === "bytes=4-9") {
+          headers.set("Content-Range", `bytes 4-9/${source.length}`);
+          return new Response(source.slice(4, 10), { status: 206, headers });
+        }
+        return new Response(new Uint8Array(source), { headers });
+      };
       let sentToken = "";
       const client: any = {
         rpc: async (name: string, args: Record<string, unknown> = {}) => {
@@ -1379,6 +1395,15 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
               );
               await service();
               return { data: { path }, error: null };
+            },
+            createSignedUrl: async (path: string, duration: number, options: { download: string }) => {
+              assert.equal(duration, 60);
+              assert.equal(bucket, "al-final-documents");
+              issuedGrants++;
+              const key = bucket + "/" + path;
+              return objects.has(key) ? { data: {
+                signedUrl: `https://storage.example.invalid/${encodeURIComponent(key)}?download=${encodeURIComponent(options.download)}`,
+              }, error: null } : { data: null, error: Error("NOT_FOUND") };
             },
             download: async (path: string) =>
               objects.has(bucket + "/" + path)
@@ -1460,6 +1485,7 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
           if(result.error)throw result.error;
         }
         const fid = crypto.randomUUID();
+        const dateField = crypto.randomUUID();
         await route("fields", {
           generation: 1,
           fields: [
@@ -1475,6 +1501,10 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
               y: 0.1,
               width: 0.5,
               height: 0.05,
+            },
+            {
+              id: dateField, documentId, recipientId: recipient.id, label: "Date",
+              type: "date", required: false, page: 0, x: 0.1, y: 0.2, width: 0.5, height: 0.05,
             },
           ],
         });
@@ -1568,6 +1598,9 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
           identity:{name:"Synthetic Signer",personalNumber:"199001010017"},
         };
         await assert.rejects(()=>signer("decide",{decision:{...decision,identity:{name:"X",personalNumber:"199001010018"}}}),/INVALID_SIGNER_IDENTITY/);
+        await assert.rejects(() => signer("decide", {
+          decision: { ...decision, values: { ...decision.values, [dateField]: "2026-02-30" } },
+        }), /INVALID_DATE/);
         const approved: any = await signer("decide", { decision });
         assert.equal(approved.data.envelopeStatus,"in_progress");
         const firstToken=sentToken;
@@ -1579,6 +1612,19 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
           ...decision,values:{},identity:{name:"Second Signer",personalNumber:"199001010025"},
         }});
         assert.equal(secondApproval.data.envelopeStatus,"finalizing");
+        await db.exec("reset role");
+        await db.query("update al_private.signing_links set expires_at=now()-interval '1 minute' where envelope_id=$1 and recipient_id=$2", [envelope.id, recipient.id]);
+        await db.query("update al_private.signing_outbox set status='failed' where envelope_id=$1 and kind='finalize'", [envelope.id]);
+        await service();
+        const failedView: any = await signer("view");
+        assert.equal(failedView.data.recipient.status, "signed");
+        assert.equal(failedView.data.finalizationFailed, true);
+        assert.deepEqual(failedView.data.documents, []);
+        await assert.rejects(signer("document", { documentId }), /INVALID_SIGNING_LINK|LINK_ALREADY_USED/);
+        await one("select public.al_retry_signing_finalize($1,$2,$3) data", [a, oa, envelope.id]);
+        const resumedView: any = await signer("view");
+        assert.equal(resumedView.data.finalizationFailed, false);
+
         sentToken=firstToken;
         const deliveredRecipients: string[] = [];
         let finalize = (await client.rpc("al_signing_worker",{p_action:"claim"})).data;
@@ -1634,6 +1680,22 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         assert.equal(publication.matches, true);
         assert.ok(Date.parse(publication.published) >= Date.parse(checkedArchive.manifest!.createdAt));
         await service();
+        const grant: any = await signer("evidence", { transfer: "direct" });
+        assert.ok(grant.data.url.endsWith("?download=bevisarkiv.zip"));
+        assert.equal(grant.data.sha256, await sha256Hex(archive));
+        const finalPath = `/v1/envelopes/${envelope.id}/final`;
+        const ranged = await connectedRoute(new Request(`https://api.test${finalPath}`, {
+          headers: { Range: "bytes=4-9" },
+        }), finalPath, client, identity, {});
+        assert.ok(ranged instanceof Response);
+        assert.equal(ranged.status, 206);
+        assert.equal(ranged.headers.get("Content-Range"), `bytes 4-9/${archive.length}`);
+        assert.equal(ranged.headers.get("X-Content-SHA256"), await sha256Hex(archive));
+        assert.deepEqual(new Uint8Array(await ranged.arrayBuffer()), archive.slice(4, 10));
+        const previousGrants = issuedGrants;
+        await assert.rejects(connectedRoute(new Request(`https://api.test${finalPath}?transfer=direct`),
+          finalPath, client, { actor: b, keyHash: null, organizationId: ob }, {}), /ENVELOPE_NOT_FOUND/);
+        assert.equal(issuedGrants, previousGrants);
         const signerArchive=await signer("evidence");assert.ok(signerArchive instanceof Response);
         assert.equal(await sha256Hex(new Uint8Array(await (signerArchive as Response).arrayBuffer())),await sha256Hex(archive));
         assert.equal(archive[0], 0x50);
@@ -1701,6 +1763,7 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         assert.ok(appendix instanceof Response);
         assert.equal((await PDFDocument.load(await appendix.arrayBuffer())).getPageCount(),2);
       } finally {
+        globalThis.fetch = previousFetch;
         (globalThis as any).Deno = oldDeno;
       }
     },
@@ -1709,7 +1772,7 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
   await t.test(
     "cancellation, decline and expiry revoke future signing and never complete an envelope",
     async () => {
-      async function started() {
+      async function started(twoRecipients = false) {
         await actor(a);
         const e = (
           await one("select public.al_save_draft($1,'Lifecycle test') data", [
@@ -1722,6 +1785,11 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
             [oa, e.id],
           )
         ).data;
+        const other = twoRecipients ? (await one(
+          "select public.al_add_recipient($1,$2,'Second Lifecycle Signer','second-lifecycle@example.invalid','email_approval',2) data",
+          [oa, e.id],
+        )).data : null;
+        const otherHash = other ? await sha256Hex(crypto.randomUUID()) : null;
         const d = crypto.randomUUID(),
           hash = await sha256Hex(crypto.randomUUID());
         await db.exec("reset role");
@@ -1751,13 +1819,19 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
           snapshot: await flow(e.id, "read"),
           links: [
             { id: crypto.randomUUID(), recipientId: r.id, tokenHash: hash },
+            ...(other ? [{ id: crypto.randomUUID(), recipientId: other.id, tokenHash: otherHash }] : []),
           ],
           keyFingerprint: "f".repeat(64),
         });
-        return { e, r, hash, result };
+        return { e, r, hash, result, otherHash };
       }
       const cancelled = await started();
       assert.equal((await flow(cancelled.e.id, "cancel")).status, "cancelled");
+      assert.equal((await flow(cancelled.e.id, "cancel")).status, "cancelled");
+      await db.exec("reset role");
+      const cancelEvents = await one("select count(*)::int as n from public.al_events where envelope_id=$1 and kind='envelope.cancelled'", [cancelled.e.id]);
+      assert.equal(cancelEvents.n, 1);
+      await service();
       await assert.rejects(
         db.query("select public.al_signer_command($1,'view')", [
           cancelled.hash,
@@ -1795,6 +1869,21 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         ]),
         /LINK_ALREADY_USED/,
       );
+      const split = await started(true);
+      await one("select public.al_signer_command($1,'decide',$2) data", [split.hash, {
+        intent: "approve", documentSetHash: split.result.snapshotHash,
+        consent: true, consentVersion: "email-approval-v1", values: {},
+      }]);
+      await one("select public.al_signer_command($1,'decide',$2) data", [split.otherHash, {
+        intent: "decline", documentSetHash: split.result.snapshotHash, reason: "Synthetic refusal",
+      }]);
+      const own = (await one("select public.al_signer_command($1,'view') data", [split.hash])).data;
+      assert.equal(own.status, "declined");
+      assert.equal(own.recipient.status, "signed");
+      assert.deepEqual(own.documents, []);
+      assert.deepEqual(own.fields, []);
+      assert.ok(!JSON.stringify(own).includes("Synthetic refusal"));
+      await assert.rejects(db.query("select public.al_signer_command($1,'document')", [split.hash]), /INVALID_SIGNING_LINK/);
       const expired = await started();
       await db.exec("reset role");
       await db.query(
@@ -2292,6 +2381,27 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
       assert.ok(cleanup.some((item:any)=>item.path===orphanOriginal));
       assert.ok(cleanup.some((item:any)=>item.path===orphanFinal));
       assert.ok(!cleanup.some((item:any)=>[registered.storage_path,published.path].includes(item.path)));
+      await db.exec("reset role");
+      const active = await one("select id,organization_id,envelope_id from al_private.signing_outbox where kind='finalize' limit 1");
+      const activeLease = crypto.randomUUID();
+      const activeOutput = `${active.organization_id}/${active.envelope_id}/${activeLease}/evidence.zip`;
+      await db.query("update al_private.signing_outbox set status='running',lease_token=$1,lease_until=now()+interval '1 minute' where id=$2", [activeLease, active.id]);
+      await db.query("insert into storage.objects(bucket_id,name) values('al-final-documents',$1)", [activeOutput]);
+      const queue = Array.from({ length: 25 }, (_, index) => `synthetic-orphan-${String(index).padStart(2, "0")}`);
+      await db.query("insert into al_private.storage_cleanup(bucket,path) select 'al-documents',unnest($1::text[])", [queue]);
+      await service();
+      const firstPass = (await one("select public.al_storage_cleanup_batch() data")).data;
+      const secondPass = (await one("select public.al_storage_cleanup_batch() data")).data;
+      assert.equal(firstPass.length, 20);
+      assert.ok(![...firstPass, ...secondPass].some((row: any) => row.path === activeOutput));
+      assert.equal(secondPass.length, 5);
+      assert.deepEqual([...firstPass, ...secondPass].map((row: any) => row.path).sort(), queue);
+      assert.deepEqual((await one("select public.al_storage_cleanup_batch() data")).data, []);
+      await db.exec("reset role");
+      await db.query("update al_private.storage_cleanup set last_attempt_at=now()-interval '2 minutes' where path=$1", [queue[0]]);
+      await service();
+      assert.deepEqual((await one("select public.al_storage_cleanup_batch() data")).data, [{ bucket: "al-documents", path: queue[0] }]);
+
     }finally{await db.exec("rollback");}
   });
   await t.test("team labels are limited to an authorized administrator's organization", async () => {
@@ -2302,6 +2412,35 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     assert.equal(labels[b], undefined);
     await actor(b);
     await assert.rejects(db.query("select public.al_team_member_labels($1)", [isolated]), /ACCESS_DENIED/);
+  });
+  await t.test("removing documents and recipients atomically prunes only their draft fields", async () => {
+    await actor(a);
+    const draft = (await one("select public.al_save_draft($1,'Field pruning') data", [oa])).data;
+    const recipients: string[] = [];
+    const documents: string[] = [];
+    for (let index = 0; index < 2; index++) {
+      const row = (await one("select public.al_add_recipient($1,$2,'Person',$3,'email_approval',$4) data",
+        [oa, draft.id, `prune-${index}@example.invalid`, index + 1])).data;
+      recipients.push(row.id);
+      const id = crypto.randomUUID();
+      documents.push(id);
+      await db.query("insert into storage.objects(bucket_id,name) values('al-documents',$1)", [`${oa}/${draft.id}/${id}.pdf`]);
+      await db.query("select public.al_register_document($1,$2,$3,'prune.pdf',$4,5)", [oa, draft.id, id, "a".repeat(64)]);
+    }
+    const fields = [[0, 0], [1, 0], [1, 1]].map(([document, recipient], index) => ({
+      id: crypto.randomUUID(), documentId: documents[document], recipientId: recipients[recipient],
+      label: "Fält", type: "text", required: false, page: 0, x: 0.1, y: 0.1 + index / 5, width: 0.5, height: 0.05,
+    }));
+    await db.exec("reset role");
+    await db.query("update public.al_envelopes set fields=$1::jsonb where id=$2", [JSON.stringify(fields), draft.id]);
+    await actor(a);
+    await db.query("select public.al_remove_document($1,$2,$3)", [oa, draft.id, documents[0]]);
+    const afterDocument = await one("select fields,generation from public.al_envelopes where id=$1", [draft.id]);
+    assert.deepEqual(afterDocument.fields.map((field: any) => field.id), [fields[1].id, fields[2].id]);
+    await db.query("select public.al_remove_recipient($1,$2,$3)", [oa, draft.id, recipients[0]]);
+    const afterRecipient = await one("select fields,generation from public.al_envelopes where id=$1", [draft.id]);
+    assert.deepEqual(afterRecipient.fields.map((field: any) => field.id), [fields[2].id]);
+    assert.ok(afterRecipient.generation > afterDocument.generation);
   });
   await t.test("draft API updates use the existing optimistic edit without clearing omitted fields", async () => {
     await actor(a);

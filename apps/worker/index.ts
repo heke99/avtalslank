@@ -25,10 +25,14 @@ async function cleanStorage(client: NonNullable<typeof db>) {
     for(const bucket of ["al-documents","al-final-documents"]){
         const paths=(work.data as {bucket:string;path:string}[]).filter(row=>row.bucket===bucket).map(row=>row.path);
         if(!paths.length)continue;
-        const removal=await client.storage.from(bucket).remove(paths);
-        if(removal.error)throw removal.error;
-        const done=await client.rpc("al_storage_cleanup_done",{p_bucket:bucket,p_paths:paths});
-        if(done.error)throw done.error;
+        try {
+            const removal = await client.storage.from(bucket).remove(paths);
+            if (removal.error) throw removal.error;
+            const done = await client.rpc("al_storage_cleanup_done", { p_bucket: bucket, p_paths: paths });
+            if (done.error) throw done.error;
+        } catch {
+            console.error(JSON.stringify({ event: "storage_cleanup_bucket_failed", bucket }));
+        }
     }
 }
 async function tick() {
