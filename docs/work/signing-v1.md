@@ -104,3 +104,7 @@ Originalregistret med de 218 fynden, byggplanen från 3 december och Engineering
 UI-16, UI-17, UI-80 och UI-81 följs upp i mottagarvyn. Dokumentets namn följer med förhandsvisning och originalnedladdning. Inläsning och fel visas på dokumentraden, och godkännandedelen visar vilka dokument som återstår. En tidigare öppnad fil behåller sitt eget namn om nästa fil inte kan hämtas.
 
 Lokal verifiering: 123 tester, typkontroller och produktionsbygge. Det riktade Chromium-provet kör det publika mottagarflödet med ett simulerat filfel, ett lyckat nytt försök och godkännande. Avstämning av återstående fynd och externa prov fortsätter separat.
+
+### Första omgången på PR #6
+
+15 fynd rättade och lokalt provade: UI-13, UI-14, UI-15, UI-16, UI-17, UI-36, UI-79, UI-80, UI-81, UI-82, UI-83, UI-84, UI-85, UI-86 och UI-88. Fyra Chromium-prov täcker mottagarflödet, inklusive elva dokument vid 390 px, tangentbordsfokus, inläsning A → B → A, misslyckad och återupptagen nedladdning, status i en andra flik och osäkert nekande. `npm run verify` gav 123 godkända prov och godkänt produktionsbygge. GitHub CI och driftstatus redovisas separat. Övriga fynd står kvar för avstämning.
