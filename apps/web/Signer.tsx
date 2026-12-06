@@ -18,6 +18,7 @@ type SignerData = {
   status: string;
   snapshotHash: string;
   expiresAt: string;
+  senderName?: string | null;
   waiting: boolean;
   recipient: { id: string; name: string; method: string; status: string };
   fields: Field[];
@@ -234,6 +235,28 @@ export default function Signer() {
       setBusy(false);
     }
   }
+  const finalDeadline = data?.status === "completed" && data.recipient.status === "signed"
+    ? Date.parse(data.expiresAt) : NaN;
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    if (!Number.isFinite(finalDeadline)) return;
+    let timer: ReturnType<typeof setTimeout>;
+    function checkDeadline() {
+      clearTimeout(timer);
+      const now = Date.now();
+      setClock(now);
+      if (now < finalDeadline) timer = setTimeout(checkDeadline, Math.min(finalDeadline - now, 2_147_483_647));
+    }
+    checkDeadline();
+    document.addEventListener("visibilitychange", checkDeadline);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", checkDeadline);
+    };
+  }, [finalDeadline]);
+  const finalAvailable = Number.isFinite(finalDeadline) && clock < finalDeadline;
+  const formatDeadline = (value: string) => new Date(value).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" });
+
   const fieldsByDocument = new Map<string, Field[]>();
   for (const field of data?.fields ?? []) {
     const group = fieldsByDocument.get(field.documentId);
@@ -268,16 +291,18 @@ export default function Signer() {
           ) : (
             <section className="panel signer-panel">
               <h1>{data.title}</h1>
+              {data.senderName && <p>Skickat av {data.senderName}</p>}
               <p className="muted">
-                Till {data.recipient.name} · Gäller till{" "}
-                {new Date(data.expiresAt).toLocaleString("sv-SE", {
-                  timeZone: "Europe/Stockholm",
-                })}
+                Till {data.recipient.name} · Signeringsfrist {formatDeadline(data.expiresAt)} (svensk tid)
               </p>
               {data.status === "completed" &&
                 data.recipient.status === "signed" && (
                   <div className="operation-tools">
-                    <h2>Avtalet är färdigt</h2><p>Hämta slutdokumentet eller bevisarkivet. En bekräftelse skickas också via e-post.</p>
+                    <h2>Avtalet är färdigt</h2>
+                    {finalAvailable
+                      ? <p>Slutdokument och bevisarkiv kan hämtas till {formatDeadline(data.expiresAt)} (svensk tid).</p>
+                      : <p>Nedladdningslänken har löpt ut. Kontakta avsändaren för en kopia.</p>}
+                    {finalAvailable && <>
                     <button className="secondary" disabled={busy} onClick={()=>downloadFinal("evidence")}>Hämta bevisarkiv</button>
                     {downloadError?.id === "evidence" && <p role="alert">{downloadError.message}</p>}
                     {data.documents.map((doc) => (
@@ -292,6 +317,7 @@ export default function Signer() {
                       {downloadError?.id === doc.id && <p role="alert">{downloadError.message}</p>}
                       </React.Fragment>
                     ))}
+                    </>}
                   </div>
                 )}
               {data.message && (
