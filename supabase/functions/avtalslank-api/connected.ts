@@ -7,7 +7,7 @@ import { normalizePersonalNumber, forwardedNetwork } from "../../../packages/sig
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.110.7";
 import { sha256Hex } from "../../../packages/crypto/src/hash.ts";
 import { randomToken } from "../../../packages/crypto/src/tokens.ts";
-import { deliveryToken } from "../../../packages/signing/src/links.ts";
+import { deliveryToken, validSigningSecret } from "../../../packages/signing/src/links.ts";
 import { assertSafeWebhookUrl } from "../../../packages/webhooks/src/index.ts";
 
 type Identity = {
@@ -255,7 +255,7 @@ export async function connectedRoute(
     return { data: await flow("cancel") };
   if (operation === "send" && req.method === "POST") {
     const secret = Deno.env.get("SIGNING_LINK_SECRET") ?? "";
-    if (secret.length < 64) throw Error("SIGNING_DELIVERY_NOT_CONFIGURED");
+    if (!validSigningSecret(secret)) throw Error("SIGNING_DELIVERY_NOT_CONFIGURED");
     const snapshot = await flow("read");
     const links = [];
     for (const recipient of snapshot.recipients) {
