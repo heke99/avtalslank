@@ -101,6 +101,14 @@ type Recipient = {
   position: number;
   status: string;
 };
+function recipientStatusLabel(status: string) {
+  switch (status) {
+    case "signed": return "Godkänd";
+    case "pending": return "Väntar på svar";
+    case "declined": return "Nekad";
+    default: return "Status saknas";
+  }
+}
 type Document = {
   id: string;
   name: string;
@@ -182,6 +190,10 @@ function App() {
     [query, setQuery] = useState(""),
     [agreementPage,setAgreementPage]=useState(0),
     [mobileMenu, setMobileMenu] = useState(false);
+  const [agreementLoad, setAgreementLoad] = useState<{ orgId: string; error: string }>();
+  const [templateError, setTemplateError] = useState("");
+  const agreementsLoading = !!orgId && agreementLoad?.orgId !== orgId;
+  const agreementError = agreementLoad?.orgId === orgId ? agreementLoad.error : "";
   const mobileMenuButton = useRef<HTMLButtonElement>(null);
   const signedOpenRequest = useRef(0);
   const invalidDateRange = view === "agreements" && !!dateFrom && !!dateTo && dateFrom > dateTo;
@@ -269,21 +281,38 @@ function App() {
         if(rows.length<pageSize)return result;
       }
     }
-    const [a, b, c] = await Promise.all([
-      loadEnvelopeRows(),
-      bounded(supabase.from("al_templates").select("*").eq("organization_id",orgId).order("updated_at",{ascending:false})),
-      rpc<ProviderCapability[]>("al_capabilities", {}),
+    const isCurrent = () => scope.current === requestedScope && requestedVersion === reloadVersion.current;
+    await Promise.all([
+      loadEnvelopeRows().then(rows => {
+        if (!isCurrent()) return;
+        setEnvelopes(rows);
+        setAgreementLoad({ orgId, error: "" });
+      }).catch(error => {
+        if (isCurrent()) setAgreementLoad({ orgId, error: displayError(error) });
+      }),
+      bounded(supabase.from("al_templates").select("*").eq("organization_id",orgId).order("updated_at",{ascending:false}))
+        .then(result => {
+          if (!isCurrent()) return;
+          if (result.error) throw result.error;
+          setTemplates(result.data ?? []);
+          setTemplateError("");
+        }).catch(error => {
+          if (isCurrent()) setTemplateError(displayError(error));
+        }),
+      rpc<ProviderCapability[]>("al_capabilities", {}).then(result => {
+        if (isCurrent()) setCapabilities(result);
+      }).catch(error => {
+        if (isCurrent()) notify(error);
+      }),
     ]);
-    if (scope.current !== requestedScope || requestedVersion!==reloadVersion.current) return;
-    if (b.error) throw b.error;
-    setEnvelopes(a);
-    setTemplates(b.data ?? []);
-    setCapabilities(c);
   }
   useEffect(() => {
     setSelected(null);
     setCreating(false);
     resetAgreementFilters();
+    setAgreementLoad(undefined);
+    setTemplateError("");
+    setCapabilities(defaults);
     setEnvelopes([]);setTemplates([]);
     if (orgId) reload().catch(notify);
   }, [orgId]);
@@ -565,8 +594,8 @@ function App() {
                   </button>
                 )}
               </div>
-              {view === "overview" && <GettingStarted key={orgId} orgId={orgId} envelopes={envelopes.filter(e=>e.organization_id===orgId).length} templates={templates.length} personal={org?.kind === "personal"} open={navigateWorkspace} createDraft={() => setCreating(true)}/>}
-              {view === "overview" && (
+              {view === "overview" && !agreementsLoading && !agreementError && <GettingStarted key={orgId} orgId={orgId} envelopes={envelopes.filter(e=>e.organization_id===orgId).length} templates={templates.length} personal={org?.kind === "personal"} open={navigateWorkspace} createDraft={() => setCreating(true)}/>}
+              {view === "overview" && !agreementsLoading && !agreementError && (
                 <>
                   <div className="stats">
                     {[
@@ -626,7 +655,7 @@ function App() {
                           ? "Senaste avtal"
                           : "Avtalsöversikt"}
                       </h2>
-                      <p>{envelopes.length} avtal i arbetsytan</p>
+                      {!agreementsLoading && !agreementError && <p>{envelopes.length} avtal i arbetsytan</p>}
                     </div>
                     {view === "overview" ? (
                       <button
@@ -656,8 +685,13 @@ function App() {
                     )}
                   </div>
                   {view==='agreements'&&<SignedAgreementSearch key={orgId} orgId={orgId} onOpen={openSignedAgreement}/>}
-                  {view==='agreements'&&<div className="agreement-controls"><label>Sortera avtal<select value={agreementSort} onChange={e=>setAgreementSort(e.target.value as typeof agreementSort)}><option value="latest">Senast uppdaterade</option><option value="oldest">Äldst uppdaterade</option><option value="title">Avtalsnamn A–Ö</option></select></label><label>Uppdaterad från<input type="date" value={dateFrom} onChange={e=>setDateFrom(e.target.value)}/></label><label>Uppdaterad till<input type="date" value={dateTo} onChange={e=>setDateTo(e.target.value)}/></label><button className="secondary" onClick={resetAgreementFilters}>Rensa filter</button><button className="secondary" disabled={!displayedAgreements.length} onClick={exportAgreements}>Exportera visade avtal (CSV)</button><p>{displayedAgreements.length} visade av {envelopes.filter(e=>e.organization_id===orgId).length} inlästa avtal. Upp till 100 rader per sida kan visas och exporteras. Datum avser svensk tid.</p>{invalidDateRange&&<p role="alert">Fråndatum behöver vara före eller samma dag som tilldatum.</p>}</div>}
-                  {invalidDateRange ? null : envelopes.length === 0 ? (
+                  {view==='agreements'&&!agreementsLoading&&!agreementError&&<div className="agreement-controls"><label>Sortera avtal<select value={agreementSort} onChange={e=>setAgreementSort(e.target.value as typeof agreementSort)}><option value="latest">Senast uppdaterade</option><option value="oldest">Äldst uppdaterade</option><option value="title">Avtalsnamn A–Ö</option></select></label><label>Uppdaterad från<input type="date" value={dateFrom} onChange={e=>setDateFrom(e.target.value)}/></label><label>Uppdaterad till<input type="date" value={dateTo} onChange={e=>setDateTo(e.target.value)}/></label><button className="secondary" onClick={resetAgreementFilters}>Rensa filter</button><button className="secondary" disabled={!displayedAgreements.length} onClick={exportAgreements}>Exportera visade avtal (CSV)</button><p>{displayedAgreements.length} visade av {envelopes.filter(e=>e.organization_id===orgId).length} inlästa avtal. Upp till 100 rader per sida kan visas och exporteras. Datum avser svensk tid.</p>{invalidDateRange&&<p role="alert">Fråndatum behöver vara före eller samma dag som tilldatum.</p>}</div>}
+                  {agreementsLoading ? <p role="status">Läser in avtal…</p> : agreementError ? (
+                    <div className="alert" role="alert">
+                      Avtalslistan kunde inte läsas in. {agreementError}
+                      <button className="secondary" onClick={() => {setAgreementLoad(undefined);void reload();}}>Försök igen</button>
+                    </div>
+                  ) : invalidDateRange ? null : envelopes.length === 0 ? (
                     <Empty
                       icon={<FileText size={27} />}
                       title="Inga avtal ännu"
@@ -736,12 +770,14 @@ function App() {
                   <span>Avtalslänk · Trafexa Nordic AB</span>
                 </div>
               )}
+              {view === "templates" && templateError && <div className="alert" role="alert">
+                Mallarna kunde inte läsas in. {templateError}
+                <button className="secondary" onClick={() => void reload()}>Försök igen</button>
+              </div>}
               {view === "templates" && (
                 <Templates key={orgId}
                   templates={templates}
                   orgId={orgId}
-                  action={action}
-                  busy={busy}
                   reload={reload}
                   createFromPdf={async (title,pdf)=>{
                     const requestedScope=scope.current;
@@ -876,7 +912,7 @@ function Modal({
           "button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]",
         ) ?? [],
       );
-    controls()[1]?.focus();
+    (ref.current?.querySelector<HTMLElement>("[data-dialog-focus]") ?? controls()[1])?.focus();
     const h = (e: KeyboardEvent) => {
       if (e.key === "Escape") closeRef.current();
       if (e.key === "Tab") {
@@ -1207,9 +1243,18 @@ function EnvelopeDetail({
     [documents, setDocuments] = useState<Document[]>([]),
     [recipients, setRecipients] = useState<Recipient[]>([]),
     [events, setEvents] = useState<Event[]>([]),
+    [eventLoad, setEventLoad] = useState<{ error: string }>(),
     [title, setTitle] = useState(e.title),
     [message, setMessage] = useState(e.message),
     [sequential, setSequential] = useState(e.sequential),[expiresDays,setExpiresDays]=useState(e.expires_days),[fieldsDirty,setFieldsDirty]=useState(false);
+  const recipientHeading = useRef<HTMLHeadingElement>(null);
+  const focusRecipients = useRef(false);
+  useEffect(() => {
+    if (step === 1 && focusRecipients.current) {
+      focusRecipients.current = false;
+      recipientHeading.current?.focus();
+    }
+  }, [step]);
   function goStep(next:number){if(next===step)return;if(fieldsDirty&&!confirm("Dokumentfälten är inte sparade. Lämna steget och kasta ändringarna?"))return;setFieldsDirty(false);setStep(next);}
   const recipientForm=useRef<HTMLFormElement>(null);
   const advanceAfterRecipient=useRef<number|null>(null);
@@ -1261,9 +1306,20 @@ function EnvelopeDetail({
     setRecipients(b.data ?? []);
     setDetailsLoaded(true);
   }
+  const eventRequest = useRef(0);
   async function loadEvents() {
-    const result=await bounded(supabase.from("al_events").select("id,kind,created_at").eq("envelope_id",e.id).order("created_at",{ascending:false}).limit(20));
-    if (!result.error) setEvents(result.data ?? []);
+    const request = ++eventRequest.current;
+    setEventLoad(undefined);
+    try {
+      const result = await bounded(supabase.from("al_events").select("id,kind,created_at")
+        .eq("envelope_id", e.id).order("created_at", { ascending: false }).limit(20));
+      if (request !== eventRequest.current) return;
+      if (result.error) throw result.error;
+      setEvents(result.data ?? []);
+      setEventLoad({ error: "" });
+    } catch (error) {
+      if (request === eventRequest.current) setEventLoad({ error: displayError(error) });
+    }
   }
   async function reloadAfterEdit(){
     const current=await envelopeApi(orgId,e.id,"prepare");
@@ -1272,7 +1328,8 @@ function EnvelopeDetail({
   }
   useEffect(() => {
     void action(load);
-    void loadEvents().catch(()=>{});
+    void loadEvents();
+    return () => {eventRequest.current++;};
   }, [e.id]);
   const locked = e.status !== "draft";
   const scanning=documents.some(d=>d.status==="pending_scan"||d.status==="scanning");
@@ -1421,7 +1478,7 @@ function EnvelopeDetail({
                 </button>
               </div>
             ))}
-            <button className="primary next" onClick={() => goStep(1)}>
+            <button className="primary next" onClick={() => {focusRecipients.current = true; goStep(1);}}>
               Till mottagare
               <ArrowRight size={16} />
             </button>
@@ -1429,7 +1486,7 @@ function EnvelopeDetail({
         )}
         {step === 1 && (
           <>
-            <h2>Vem ska signera – och hur?</h2>
+            <h2 ref={recipientHeading} tabIndex={-1}>Vem ska signera – och hur?</h2>
             <p className="muted">
               Välj metod för varje mottagare. Metoden låses när avtalet skickas.
             </p>
@@ -1441,6 +1498,7 @@ function EnvelopeDetail({
                   <small>{r.email}</small>
                 </span>
                 <span className="method-label">{methodLabels[r.method]}</span>
+                {locked && <span>{recipientStatusLabel(r.status)}</span>}
                 {locked && ["sent","in_progress"].includes(e.status) && r.status==="pending" && <RemindRecipient orgId={orgId} envelopeId={e.id} recipientId={r.id}/>}
                 {!locked && (
                   <RecipientTools
@@ -1637,12 +1695,13 @@ function EnvelopeDetail({
                 <span>
                   {r.name}
                   <small>{r.email}</small>
+                  {locked && <small>{recipientStatusLabel(r.status)}</small>}
                 </span>
                 <strong>{methodLabels[r.method]}</strong>
               </div>
             ))}
             {!detailsLoaded && <button className="secondary" disabled={busy} onClick={()=>action(load)}>Hämta avtalsuppgifter igen</button>}
-            {issues.length > 0 && (
+            {!locked && issues.length > 0 && (
               <div className="readiness">
                 <strong>Innan avtalet kan skickas</strong>
                 <ul>
@@ -1675,6 +1734,7 @@ function EnvelopeDetail({
                         ...e,
                         ...(await envelopeApi(orgId, e.id, "cancel", {})),
                       });
+                      await loadEvents();
                     });
                 }}
               >
@@ -1701,10 +1761,20 @@ function EnvelopeDetail({
           </>
         )}
       </section>
-      <DeliveryHistory orgId={orgId} envelopeId={e.id} status={e.status} onRefresh={async()=>{const r=await bounded(supabase.from("al_envelopes").select("*").eq("organization_id",orgId).eq("id",e.id).single());if(r.error)throw r.error;if(r.data.status!==e.status)onSaved(r.data);}} />
+      <DeliveryHistory orgId={orgId} envelopeId={e.id} status={e.status} onRefresh={async () => {
+        const result = await bounded(supabase.from("al_envelopes").select("*")
+          .eq("organization_id", orgId).eq("id", e.id).single());
+        if (result.error) throw result.error;
+        if (result.data.status !== e.status) onSaved(result.data);
+        await Promise.all([load(), loadEvents()]);
+      }} />
       <section className="panel timeline">
         <h2>Händelser</h2>
-        {events.length === 0 ? (
+        {!eventLoad ? <p role="status">Läser in händelser…</p> : eventLoad.error ? (
+          <div className="alert" role="alert">Händelserna kunde inte läsas in. {eventLoad.error}
+            <button className="secondary" onClick={() => void loadEvents()}>Försök igen</button>
+          </div>
+        ) : events.length === 0 ? (
           <p className="muted">Inga händelser ännu.</p>
         ) : (
           events.map((v) => (
@@ -1724,15 +1794,11 @@ function EnvelopeDetail({
 function Templates({
   templates,
   orgId,
-  action,
-  busy,
   reload,
   createFromPdf,
 }: {
   templates: Template[];
   orgId: string;
-  action: (fn: () => Promise<void>) => Promise<void>;
-  busy: boolean;
   reload: () => Promise<void>;
   createFromPdf: (title:string,pdf:File)=>Promise<void>;
 }) {
@@ -1741,6 +1807,21 @@ function Templates({
     [fields, setFields] = useState<TemplateField[]>([]),
     [open, setOpen] = useState(false),[query,setQuery]=useState(""),[sort,setSort]=useState("name");
   const [pdfEditor,setPdfEditor]=useState<{template?:PdfTemplate;useTemplate:boolean}>();
+  const [busy, setBusy] = useState(false);
+  const [templateNotice, setTemplateNotice] = useState("");
+  async function saveTemplateAction(operation: () => Promise<unknown>) {
+    setBusy(true);
+    setTemplateNotice("");
+    try {
+      await operation();
+      await reload();
+      setOpen(false);
+    } catch (error) {
+      setTemplateNotice(displayError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
   if(pdfEditor)return <section className="panel detail-panel">
     <button type="button" className="back-button" onClick={()=>setPdfEditor(undefined)}>Tillbaka till mallar</button>
     <h2>{pdfEditor.useTemplate?"Fyll i PDF-mallen":pdfEditor.template?"Redigera PDF-mall":"Ny PDF-mall"}</h2>
@@ -1750,6 +1831,7 @@ function Templates({
   const shown=templateList(templates,query,sort);
   const templateDirty=name!==(editing?.name??"")||JSON.stringify(fields)!==JSON.stringify(editing?.fields??[]);
   function begin(t?: Template) {
+    setTemplateNotice("");
     setEditing(t ?? null);
     setName(t?.name ?? "");
     setFields(t?.fields ?? []);
@@ -1805,23 +1887,23 @@ function Templates({
       {open && (
         <Modal
           title={editing ? "Redigera fältmall" : "Ny fältmall"}
-          close={() => {if(!templateDirty||confirm("Vill du stänga mallen och lämna osparade ändringar?"))setOpen(false);}}
+          close={() => {if(!busy&&(!templateDirty||confirm("Vill du stänga mallen och lämna osparade ändringar?")))setOpen(false);}}
         >
+          {templateNotice && <p role="alert">{templateNotice}</p>}
           {editing && (
             <div className="operation-tools">
               <button
                 className="secondary"
                 disabled={busy}
                 onClick={() =>
-                  action(async () => {
+                  saveTemplateAction(async () => {
                     validateTemplateFields(fields);
                     await rpc("al_save_template", {
                       p_org: orgId,
                       p_name: (editing.name + " – kopia").slice(0, 160),
                       p_fields: fields,
                     });
-                    await reload();
-                    setOpen(false);
+
                   })
                 }
               >
@@ -1830,17 +1912,17 @@ function Templates({
               <button
                 className="secondary"
                 disabled={busy}
-                onClick={() =>
-                  action(async () => {
+                onClick={() => {
+                  if (!window.confirm(`Vill du ta bort fältmallen ”${editing.name}”?`)) return;
+                  void saveTemplateAction(async () => {
                     await rpc("al_delete_template", {
                       p_org: orgId,
                       p_id: editing.id,
                       p_version: editing.version,
                     });
-                    await reload();
-                    setOpen(false);
-                  })
-                }
+
+                  });
+                }}
               >
                 Ta bort fältmall
               </button>
@@ -1849,7 +1931,7 @@ function Templates({
           <form
             onSubmit={(ev) => {
               ev.preventDefault();
-              action(async () => {
+              saveTemplateAction(async () => {
                 validateTemplateFields(fields);
                 await rpc("al_save_template", {
                   p_org: orgId,
@@ -1858,14 +1940,14 @@ function Templates({
                   p_id: editing?.id ?? null,
                   p_version: editing?.version ?? null,
                 });
-                await reload();
-                setOpen(false);
+
               });
             }}
           >
             <label>
               Mallnamn
               <input
+                data-dialog-focus
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 required
