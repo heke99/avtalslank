@@ -1,3 +1,4 @@
+import { createPdfPreviewCache } from "./PdfFieldPage";
 import {PdfTemplateEditor,type PdfTemplate,type CreatePdfDraft} from "./PdfTemplateEditor";
 import {bounded} from "./session";
 import {SignedAgreementSearch,PriceReview,RecipientCompany} from "./SignedAgreements";
@@ -1267,6 +1268,14 @@ function Auth() {
     </main>
   </>);
 }
+const draftFieldLabels = {
+  title: "Avtalets namn",
+  message: "Meddelande",
+  sequential: "Signeringsordning",
+  expires_days: "Giltighetstid",
+};
+type DraftField = keyof typeof draftFieldLabels;
+
 function EnvelopeDetail({
   envelope: e,
   orgId,
@@ -1287,6 +1296,8 @@ function EnvelopeDetail({
   backLabel: string;
   onSaved: (v: Envelope) => void;
 }) {
+  const [previewCache] = useState(createPdfPreviewCache);
+  useEffect(() => () => previewCache.clear(), [previewCache]);
   const [step, setStep] = useState(0),
     [documents, setDocuments] = useState<Document[]>([]),
     [recipients, setRecipients] = useState<Recipient[]>([]),
@@ -1383,10 +1394,30 @@ function EnvelopeDetail({
       if (request === eventRequest.current) setEventLoad({ error: displayError(error) });
     }
   }
-  async function reloadAfterEdit(){
-    const current=await envelopeApi(orgId,e.id,"prepare");
-    if(typeof current.envelope.generation==="number" && current.envelope.generation!==e.generation)onSaved({...e,generation:current.envelope.generation});
+  const [draftConflict, setDraftConflict] = useState(false);
+  const [conflictingFields, setConflictingFields] = useState<DraftField[]>([]);
+  function reconcileDraft(server: Envelope) {
+    const local = { title, message, sequential, expires_days: expiresDays };
+    const conflicts = (Object.keys(draftFieldLabels) as DraftField[]).filter(key =>
+      local[key] !== e[key] && server[key] !== e[key] && server[key] !== local[key],
+    );
+    if (title === e.title) setTitle(server.title);
+    if (message === e.message) setMessage(server.message);
+    if (sequential === e.sequential) setSequential(server.sequential);
+    if (expiresDays === e.expires_days) setExpiresDays(server.expires_days);
+    setConflictingFields(conflicts);
+    setDraftConflict(false);
+    onSaved(server);
+  }
+  async function refreshDraft() {
+    const result = await bounded(supabase.from("al_envelopes").select("*")
+      .eq("organization_id", orgId).eq("id", e.id).single());
+    if (result.error) throw result.error;
+    reconcileDraft(result.data);
     await load();
+  }
+  async function reloadAfterEdit() {
+    await refreshDraft();
   }
   useEffect(() => {
     void action(load);
@@ -1675,29 +1706,52 @@ function EnvelopeDetail({
               locked={locked}
               documents={documents}
               recipients={recipients}
-              onSaved={onSaved} onDirty={setFieldsDirty}
+              onSaved={onSaved} onDirty={setFieldsDirty} previewCache={previewCache}
             />
             <h2>Uppgifter och meddelande</h2>
             {fieldsDirty&&<p role="status">Spara dokumentfälten innan du går vidare till granskning.</p>}
             <form ref={draftForm}
               onSubmit={(ev) => {
-                ev.preventDefault();if (fieldsDirty || busy || locked) return;
+                ev.preventDefault();if (fieldsDirty || busy || locked || draftConflict || conflictingFields.length) return;
                 action(async () => {
-                  const v = await rpc<Envelope>("al_save_draft", {
-                    p_org: orgId,
-                    p_id: e.id,
-                    p_generation: e.generation,
-                    p_title: title,
-                    p_message: message,
-                    p_sequential: sequential,
-                    p_expires_days: expiresDays,
-                  });
-                  setTitle(v.title);setMessage(v.message);setSequential(v.sequential);setExpiresDays(v.expires_days);
-                  onSaved(v);
-                  setStep(3);
+                  try {
+                    const v = await rpc<Envelope>("al_save_draft", {
+                      p_org: orgId,
+                      p_id: e.id,
+                      p_generation: e.generation,
+                      p_title: title,
+                      p_message: message,
+                      p_sequential: sequential,
+                      p_expires_days: expiresDays,
+                    });
+                    setTitle(v.title);setMessage(v.message);setSequential(v.sequential);setExpiresDays(v.expires_days);
+                    onSaved(v);
+                    setStep(3);
+                  } catch (error) {
+                    if (typeof error === "object" && error !== null && "message" in error && error.message === "VERSION_CONFLICT") {
+                      setDraftConflict(true);
+                      return;
+                    }
+                    throw error;
+                  }
                 });
               }}
             >
+              {draftConflict && <div role="alert" className="alert">
+                Avtalet har uppdaterats. Hämta den senaste versionen för att jämföra dina ändringar.
+                <button type="button" className="secondary" disabled={busy} onClick={() => action(refreshDraft)}>Hämta senaste version</button>
+              </div>}
+              {conflictingFields.length > 0 && <div role="alert" className="alert">
+                Ändringar krockar i {conflictingFields.map(key => draftFieldLabels[key]).join(", ")}.
+                <button type="button" className="secondary" disabled={busy} onClick={() => setConflictingFields([])}>Behåll mina ändringar</button>
+                <button type="button" className="secondary" disabled={busy} onClick={() => {
+                  if (conflictingFields.includes("title")) setTitle(e.title);
+                  if (conflictingFields.includes("message")) setMessage(e.message);
+                  if (conflictingFields.includes("sequential")) setSequential(e.sequential);
+                  if (conflictingFields.includes("expires_days")) setExpiresDays(e.expires_days);
+                  setConflictingFields([]);
+                }}>Använd serverns värden för konflikter</button>
+              </div>}
               <label>
                 Avtalets namn
                 <input
@@ -1729,7 +1783,7 @@ function EnvelopeDetail({
                 />
                 Signera i angiven turordning
               </label>
-              <button className="primary" disabled={busy || locked || fieldsDirty}>
+              <button className="primary" disabled={busy || locked || fieldsDirty || draftConflict || conflictingFields.length > 0}>
                 Spara och granska
                 <ArrowRight size={16} />
               </button>
@@ -1785,7 +1839,7 @@ function EnvelopeDetail({
                 </p>
               </div>
             )}
-            {!locked&&<><PriceReview orgId={orgId} envelopeId={e.id} generation={e.generation} documentIds={documents.map(d=>d.id)} recipientIds={recipients.map(r=>r.id)} onAccept={setPriceHash} autoLoad={detailsLoaded&&issues.length===0}/>{recipients.map(r=><RecipientCompany key={r.id} orgId={orgId} envelopeId={e.id} recipient={r} onSaved={()=>{setPriceHash('');onSaved({...e,generation:e.generation+1});action(load);}}/>)}</>}
+            {!locked&&<><PriceReview orgId={orgId} envelopeId={e.id} generation={e.generation} documentIds={documents.map(d=>d.id)} recipientIds={recipients.map(r=>r.id)} onAccept={setPriceHash} autoLoad={detailsLoaded&&issues.length===0}/>{recipients.map(r=><RecipientCompany key={r.id} orgId={orgId} envelopeId={e.id} recipient={r} onSaved={()=>{setPriceHash('');void action(refreshDraft);}}/>)}</>}
             <div className="actions">
               <button
                 className="secondary danger"
