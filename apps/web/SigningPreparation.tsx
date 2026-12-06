@@ -12,7 +12,7 @@ type Doc = {
   storage_path: string;
   status: string;
 };
-type Recipient = { id: string; name: string };
+type Recipient = { id: string; name: string; email: string };
 type Field = {
   id: string;
   documentId: string;
@@ -65,7 +65,7 @@ export function SigningPreparation({
   const pageFields = fields.filter(field => field.documentId === previewDoc?.id && field.page === page);
   const activeField = pageFields.find(field => field.id === selected);
   const canPlace = Boolean(activeField && geometry && !locked && !busy);
-  useEffect(() => { setGeometry(undefined); setPage(0); }, [previewDoc?.id]);
+  useEffect(() => { setGeometry(undefined); }, [previewDoc?.id]);
   const dirty=loaded&&JSON.stringify(fields)!==saved;
   useEffect(()=>{onDirty(dirty);},[dirty,onDirty]);
   useEffect(()=>{const leave=(ev:BeforeUnloadEvent)=>{if(dirty){ev.preventDefault();ev.returnValue="";}};window.addEventListener("beforeunload",leave);return()=>window.removeEventListener("beforeunload",leave);},[dirty]);
@@ -107,10 +107,22 @@ export function SigningPreparation({
           {error}
         </div>
       )}
-      {!locked&&<TemplateApply orgId={orgId} documents={documents} recipients={recipients} fields={fields} disabled={busy||!loaded} onApply={(v,name,version)=>{setFields(v);setSelected(v.at(-1)?.id??'');setNotice('Fält från '+name+' (version '+version+') har lagts in. Spara dokumentfälten för att behålla dem.');}}/>}
+      {!locked&&<TemplateApply orgId={orgId} documents={documents} recipients={recipients} fields={fields} disabled={busy||!loaded} onApply={(v,name,version)=>{
+        const firstNewField = v[fields.length];
+        setFields(v);
+        if (firstNewField) {
+          if (previewDoc?.id !== firstNewField.documentId || page !== firstNewField.page) setGeometry(undefined);
+          setPreviewId(firstNewField.documentId);
+          setPage(firstNewField.page);
+          setSelected(firstNewField.id);
+        }
+        setNotice('Fält från '+name+' (version '+version+') har lagts in. Spara dokumentfälten för att behålla dem.');}}/>}
       {notice&&<p role="status">{notice}</p>}
       {dirty&&<p className="muted">Dokumentfälten har osparade ändringar.</p>}
-      {readyDocuments.length === 0 && <p>Ladda upp en PDF i dokumentsteget. Fält kan läggas till när kontrollen är klar.</p>}
+      {readyDocuments.length === 0 && <p>{documents.some(doc => ["pending_scan", "scanning"].includes(doc.status))
+        ? "Dokumentkontrollen pågår. Fält kan läggas till när en PDF har godkänts."
+        : documents.length ? "Ersätt eller kontrollera PDF-filen i dokumentsteget för att lägga till fält."
+        : "Ladda upp en PDF i dokumentsteget. Fält kan läggas till när kontrollen är klar."}</p>}
       {!locked && recipients.length === 0 && <p>Lägg till minst en mottagare för att skapa ett fält.</p>}
       {previewDoc && <>
         <div className="field-preview-controls">
