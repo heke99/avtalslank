@@ -1,3 +1,4 @@
+import { visibleFieldBounds } from "../../packages/signing/src/field-layout.ts";
 import { PDFDocument } from "pdf-lib";
 import { assertUnsignedPdf } from "../../packages/signing/src/index.ts";
 import { ScannerProbe, PdfProbe } from "./probes.ts";
@@ -35,6 +36,70 @@ async function cleanStorage(client: NonNullable<typeof db>) {
         }
     }
 }
+async function inspectPdf(bytes: Uint8Array) {
+    const [malware, pdf] = await Promise.all([
+        new ClamAvInstreamClient(config.scannerHost, config.scannerPort, 30000, 10485760).scan(bytes),
+        new QpdfInspector("qpdf", 30000).inspect(bytes, {
+            maximumBytes: 10485760,
+            maximumPages: 100,
+        }),
+    ]);
+    let pdfIssue: string | null = null;
+    let pageBounds;
+    if (pdf.passed && !pdf.encrypted && malware.result === "CLEAN") {
+        try {
+            const parsed = await PDFDocument.load(bytes);
+            assertUnsignedPdf(parsed);
+            if (parsed.getPageCount() !== pdf.pageCount) throw Error("INVALID_PDF");
+            pageBounds = parsed.getPages().map(page => visibleFieldBounds(page.getMediaBox(), page.getCropBox()));
+        } catch (error) {
+            pdfIssue = error instanceof Error && error.message === "SIGNED_PDF_UNSUPPORTED"
+                ? error.message
+                : "INVALID_PDF";
+        }
+    }
+    return {
+        sha256: await sha256Hex(bytes),
+        byteSize: bytes.length,
+        malware: malware.result,
+        pdf: pdf.passed && !pdf.encrypted && !pdfIssue ? "PASS" : "FAIL",
+        ...(pdfIssue ? { pdfIssue } : {}),
+        ...(pageBounds ? { pageBounds } : {}),
+        scanner: malware.engine,
+        scannerVersion: malware.engineVersion,
+        pdfTool: pdf.engine,
+        pageCount: pdf.pageCount,
+        pdfVersion: pdf.engineVersion,
+        checkedAt: new Date().toISOString(),
+    };
+}
+
+async function scanTemplate(client: NonNullable<typeof db>) {
+    const claimed = await client.rpc("al_claim_template_scan");
+    if (claimed.error) throw claimed.error;
+    const job = claimed.data;
+    if (!job) return;
+    let status = "failed";
+    let count: number | null = null;
+    try {
+        const { data, error } = await client.storage.from("al-documents").download(job.path);
+        if (error) throw error;
+        const bytes = new Uint8Array(await data.arrayBuffer());
+        if (bytes.length !== Number(job.byteSize) || await sha256Hex(bytes) !== job.sha256) {
+            status = "rejected";
+        } else {
+            const report = await inspectPdf(bytes);
+            status = report.malware === "CLEAN" && report.pdf === "PASS" ? "ready" : "rejected";
+            if (status === "ready") count = report.pageCount;
+        }
+    } finally {
+        const finished = await client.rpc("al_finish_template_scan", {
+            p_path: job.path, p_lease: job.lease, p_status: status, p_page_count: count,
+        });
+        if (finished.error) throw finished.error;
+    }
+}
+
 async function tick() {
     if (!state.begin())
         return;
@@ -72,6 +137,8 @@ async function tick() {
             success = true;
             return;
         }
+        try { await scanTemplate(db); }
+        catch { console.error(JSON.stringify({ event: 'template_scan_failed' })); }
         const claimed = await db.rpc('al_claim_document_job');
         if (claimed.error)
             throw claimed.error;
@@ -89,36 +156,7 @@ async function tick() {
         if (bytes.length !== Number(job.document.byte_size) ||
             (await sha256Hex(bytes)) !== job.document.sha256)
             throw new Error("DOCUMENT_INTEGRITY_MISMATCH");
-        const [malware, pdf] = await Promise.all([
-            new ClamAvInstreamClient(config.scannerHost, config.scannerPort, 30000, 10485760).scan(bytes),
-            new QpdfInspector("qpdf", 30000).inspect(bytes, {
-                maximumBytes: 10485760,
-                maximumPages: 100,
-            }),
-        ]);
-        let pdfIssue: string | null = null;
-        if (pdf.passed && !pdf.encrypted && malware.result === "CLEAN") {
-            try {
-                assertUnsignedPdf(await PDFDocument.load(bytes));
-            } catch (error) {
-                pdfIssue = error instanceof Error && error.message === "SIGNED_PDF_UNSUPPORTED"
-                    ? error.message
-                    : "INVALID_PDF";
-            }
-        }
-        const report = {
-            sha256: await sha256Hex(bytes),
-            byteSize: bytes.length,
-            malware: malware.result,
-            pdf: pdf.passed && !pdf.encrypted && !pdfIssue ? "PASS" : "FAIL",
-            ...(pdfIssue ? { pdfIssue } : {}),
-            scanner: malware.engine,
-            scannerVersion: malware.engineVersion,
-            pdfTool: pdf.engine,
-            pageCount: pdf.pageCount,
-            pdfVersion: pdf.engineVersion,
-            checkedAt: new Date().toISOString(),
-        };
+        const report = await inspectPdf(bytes);
         const completed = await db.rpc("al_finish_document_job", {
             p_id: job.id,
             p_lease: job.leaseToken,
