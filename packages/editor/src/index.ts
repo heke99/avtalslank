@@ -72,5 +72,5 @@ export function applyTemplate(template: FieldTemplate, doc: EditorDocument, mapp
         throw Error('INVALID_FIELDS');
     return result;
 }
-export function moveField(field: Field, dx: number, dy: number): Field { return { ...field, x: Math.min(1 - field.width, Math.max(0, Math.round((field.x + dx) * 10000) / 10000)), y: Math.min(1 - field.height, Math.max(0, Math.round((field.y + dy) * 10000) / 10000)) }; }
+export function moveField<T extends Pick<Field, "x" | "y" | "width" | "height">>(field: T, dx: number, dy: number): T { return { ...field, x: Math.min(1 - field.width, Math.max(0, Math.round((field.x + dx) * 10000) / 10000)), y: Math.min(1 - field.height, Math.max(0, Math.round((field.y + dy) * 10000) / 10000)) }; }
 export function copyField(field: Field, newId: () => string = () => crypto.randomUUID()): Field { return { ...moveField(field, 0.02, 0.02), id: newId(), label: (field.label + ' – kopia').slice(0, 120) }; }
