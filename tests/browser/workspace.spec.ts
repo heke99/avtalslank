@@ -3328,7 +3328,7 @@ test("confirmed recipient company save survives an unavailable draft refresh", a
   });
   await page.route("**/rest/v1/al_envelopes?**", route => {
     if (!writes || !new URL(route.request().url()).searchParams.has("id")) return route.fallback();
-    if (!refreshAvailable) return route.fulfill({status:503,json:{message:"UNAVAILABLE"}});
+    if (!refreshAvailable) return route.fulfill({status:400,json:{message:"UNAVAILABLE"}});
     return route.fulfill({json:{id:editorEnvelopeId,organization_id:org,title:"Mallavtal",message:"",
       status:"draft",generation:2,sequential:false,expires_days:14,updated_at:"2026-11-15T23:30:00Z"}});
   });
