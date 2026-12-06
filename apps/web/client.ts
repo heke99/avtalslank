@@ -53,6 +53,7 @@ export const friendlyError = (message: string) =>
     EMAIL_VERIFICATION_REQUIRED: "Verifiera din e-postadress för att fortsätta.",
     LEGAL_VERSION_CHANGED: "Villkoren har uppdaterats. Läs in sidan igen och granska den aktuella versionen.",
     TERMS_REQUIRED: "Markera att du accepterar kontovillkoren.",
+    WEBHOOK_URL_IMMUTABLE: "Skapa en ny webhookanslutning för en annan adress.",
     WEBHOOK_MUST_BE_DISABLED: "Stäng av anslutningen innan du byter hemlighet.",
     WEBHOOK_DELIVERIES_PENDING: "Det finns pågående eller osäkra leveranser. Stäm av dem innan du byter hemlighet.",
     INVALID_PLAN: "Välj ett av de tillgängliga uppläggen.",
