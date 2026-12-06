@@ -269,7 +269,7 @@ const escapeHtml = (s: string) =>
       ]!,
   );
 export function signingInvitation(
-  input: { name: string; title: string; url: string; expiresAt: string },
+  input: { name: string; title: string; url: string; expiresAt: string; senderName?: string | null },
   publicOrigin: string,
 ) {
   const origin = new URL(publicOrigin),
@@ -292,14 +292,15 @@ export function signingInvitation(
     timeStyle: "short",
     timeZone: "Europe/Stockholm",
   }).format(new Date(input.expiresAt));
+  const sender = input.senderName?.replace(/\s+/g, " ").trim().slice(0, 120);
   return {
     templateId: "signing.invitation",
     version: 1,
     subject:
       "Avtal för signering: " +
       input.title.replace(/[\r\n]/g, " ").slice(0, 160),
-    text: `Hej ${input.name},\n\nDu har fått avtalet ${input.title} för signering.\n${url.href}\n\nLänken gäller till ${expiry}.\nAvtalslänk · Trafexa Nordic AB`,
-    html: `<!doctype html><html lang="sv"><body><p>Hej ${escapeHtml(input.name)},</p><p>Du har fått avtalet <strong>${escapeHtml(input.title)}</strong> för signering.</p><p><a href="${escapeHtml(url.href)}">Öppna avtalet</a></p><p>Länken gäller till ${escapeHtml(expiry)}.</p><p>Avtalslänk · Trafexa Nordic AB</p></body></html>`,
+    text: `Hej ${input.name},\n\nDu har fått avtalet ${input.title} för signering.${sender ? "\nSkickat av " + sender + "." : ""}\n${url.href}\n\nLänken gäller till ${expiry}.\nAvtalslänk · Trafexa Nordic AB`,
+    html: `<!doctype html><html lang="sv"><body><p>Hej ${escapeHtml(input.name)},</p><p>Du har fått avtalet <strong>${escapeHtml(input.title)}</strong> för signering.</p>${sender ? `<p>Skickat av <strong>${escapeHtml(sender)}</strong>.</p>` : ""}<p><a href="${escapeHtml(url.href)}">Öppna avtalet</a></p><p>Länken gäller till ${escapeHtml(expiry)}.</p><p>Avtalslänk · Trafexa Nordic AB</p></body></html>`,
   };
 }
 export function retryAfterSeconds(header: string | null, now: number): number {
@@ -433,7 +434,9 @@ export const webhookEventSchema = z
       "envelope.declined",
       "envelope.completed",
       "envelope.expired",
+      "envelope.cancelled",
     ]),
+    recipientId: id.optional(),
     occurredAt: z.iso.datetime(),
     generation: z.number().int().positive(),
   })
