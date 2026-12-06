@@ -84,9 +84,11 @@ export function inspectContactRows(table: string[][], mapping: {
             errors.push('Ogiltig e-postadress.');
         if (contact.company.length > 160)
             errors.push('Företag får vara högst 160 tecken.');
-        if (seen.has(contact.email))
-            errors.push('Dubblett av e-post i filen.');
-        seen.add(contact.email);
+        if (contact.email) {
+            if (seen.has(contact.email))
+                errors.push('Dubblett av e-post i filen.');
+            seen.add(contact.email);
+        }
         return { row: i + 2, contact, errors };
     });
 }

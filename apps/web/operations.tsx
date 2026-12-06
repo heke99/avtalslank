@@ -695,7 +695,9 @@ export function WorkspaceOperations({
           </div>
           {contactFeedback && <p role={contactFeedback.error ? "alert" : "status"}>{contactFeedback.message}</p>}
           {contactsLoading && <p role="status">Läser in kontakter…</p>}
-          <ContactTransfer key={orgId} orgId={orgId} writable={writable} visible={visibleContacts} onImported={loadContacts}/>
+          <ContactTransfer key={orgId} orgId={orgId} writable={writable} visible={visibleContacts}
+            listLoading={contactsLoading} listError={Boolean(contactError)} moreContacts={moreContacts}
+            onImported={loadContacts}/>
           {!contactsLoading && !contactError && visibleContacts.length === 0 && <p>
             {search.trim() ? "Inga kontakter matchar sökningen." : showArchived ? "Inga arkiverade kontakter visas." : "Kontaktregistret är tomt."}
           </p>}

@@ -19,7 +19,7 @@ Input is prepared locally, then POSTed as structured rows. Raw CSV is never reta
 
 No overwritten/restored existing contact, invitations, emails, billing events or charges. No partial import after invalid rows. Server validates all rows before mutation; ordinary concurrent contact creation is protected by the unique organization/email constraint and ON CONFLICT DO NOTHING. Imports serialize through a tenant advisory lock; ordinary contact edits need not acquire that lock, avoiding a parent-row/audit FK lock cycle. The replay cache is checked only after current scope/membership/expiry checks. No automatic POST retries.
 
-A lost response may be retried manually with the same current preview/reference. Reference is component-memory only; choosing another file/mapping starts a new import. After leaving/reopening the page, a repeated file has a new reference but existing emails still skip. Receipt count is the historical original result, not current contact state. Export adds a leading apostrophe for formula-like cells; reimport does not strip that protection automatically.
+A lost response may be retried manually with the same current preview/reference. The reference lives in the mounted workspace. An unconfirmed result locks the file and mapping until a matching receipt is read, the same request succeeds, or the user explicitly releases the file. After leaving/reopening the page, a repeated file has a new reference but existing emails still skip. Receipt count is the historical original result, not current contact state. Export adds a leading apostrophe for formula-like cells; reimport does not strip that protection automatically.
 
 Local verification:93 code/database tests and build/type gates passed. Hosted migration, Edge deployment and browser checks completed as recorded below. Browser requests use network doubles and do not prove real Auth/email/provider flows. Existing signing/payment/runtime gates remain unchanged.
 
@@ -59,3 +59,25 @@ Next exact work: dedicated runtime and sender provisioning, then controlled real
 | 15. Ett bekräftat kontaktsparande kan se misslyckat ut om listan inte går att läsa om | Vyn bekräftar sparandet separat och erbjuder återförsök för listningen. |
 
 Verifieringen använder syntetiska CSV-filer och kontrollerade webbsvar. Serverns befintliga medlems-, arbetsyte- och importkontroller gäller för själva lagringen.
+
+## Återställning och kontroll av kontaktimport
+
+| Fynd | Rättning |
+| --- | --- |
+| 1. Efter ett avbrutet svar går det att ändra fil och kolumner direkt och få en ny importreferens. | Vid ett obekräftat utfall låses underlaget till den befintliga referensen. |
+| 2. Ett kvitto som redan finns i historiken kan inte avsluta den pågående importen i vyn. | Historikläsningen stämmer av referens och antal innan den visar importen som slutförd. |
+| 3. En tom historik kan uppfattas som ett besked om att importen aldrig sparades. | Vyn förklarar att en saknad referens bland de senaste importerna lämnar utfallet öppet. |
+| 4. Det saknas ett uttryckligt sätt att släppa ett obekräftat underlag. | Användaren kan bekräfta att underlaget ska släppas och får då tillbaka fokus i filväljaren. |
+| 5. Det senaste bekräftade kvittot försvinner när en ny fil väljs. | Kvittot och dess referens visas tills ett nyare kvitto bekräftas. |
+| 6. En långsam historikläsning håller filväljaren låst efter bekräftad import. | Efterföljande läsningar körs separat. Nästa import väntar på en pågående omläsning av kontakter. |
+| 7. Export går att starta från gamla kontaktrader efter en misslyckad omläsning. | Export väntar på en aktuell kontaktlista. |
+| 8. Exporten saknar ett besked när fler sidor går att läsa in. | Vyn förklarar hur fler kontakter kan tas med innan exporten. |
+| 9. Ett fel när webbläsaren läser filen kan beskrivas som fel teckenkodning. | Filläsning och UTF-8-avkodning har skilda felbesked. |
+| 10. Filnamnet försvinner vid storleksfel och visas först när läsningen är klar. | Den valda filens namn visas under läsning och vid avvisning. |
+| 11. En giltig tolkning med den förvalda avgränsaren kan vinna även när den andra känner igen fler rubriker. | Automatiskt filval jämför igenkända rubriker när båda tolkningarna går att läsa. |
+| 12. Okända rubriker kan automatiskt kopplas till namn och e-post i fel ordning. | Okända namn- och e-postkolumner kräver val i förhandsgranskningen. |
+| 13. Flera tomma e-postfält beskrivs både som ogiltiga och som dubbletter. | Tomma adresser markeras som ogiltiga. Dubblettkontrollen gäller ifyllda adresser. |
+| 14. Fil- och kolumnfel saknar koppling till den kontroll som användaren ska rätta. | Kontrollerna kopplas till aktuellt felbesked. Kolumnbeskedet förklarar att företag är valfritt. |
+| 15. Historiken visar inget besked om sitt omfång och utelämnar hur många arkiverade kontakter som har hoppats över. | Vyn visar gränsen på 20 kvitton och antalet arkiverade kontakter som hoppades över per import. |
+
+Återställning och export testas med syntetiska arbetsytor och kontrollerade svar. Samma befintliga servertransaktion används för importen.
