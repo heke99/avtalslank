@@ -65,3 +65,25 @@ Next exact work: complete dedicated runtime/Auth/email provisioning, execute con
 | 15. Ett överlappande leveranssvar kan visa flera rader för samma jobb | Leveransrader sammanförs på jobb-ID. |
 
 Webbläsarproven använder syntetiska mottagare och kontrollerade API-svar.
+
+## API-nycklar, kontovillkor och planintresse
+
+| Fynd | Rättning |
+| --- | --- |
+| 1. Ett felaktigt nyckellistsvar kan krascha vyn eller visa en nyckel med okänd giltighet som aktiv | Rader och giltighet kontrolleras innan de visas. |
+| 2. Ett tomt nyckelregister och ett filter utan träff ser likadana ut | Vyn visar olika besked för laddning, tomt register och urval utan träff. |
+| 3. En öppen nyckellista kan visa en utgången nyckel som aktiv | Giltigheten kontrolleras vid fristen och när fliken återfår fokus. |
+| 4. En nyckel kan erbjuda ett nytt förberett byte trots en aktiv ersättare | Vyn visar att en ersättningsnyckel finns. |
+| 5. En ny nyckel kan ersätta en engångsnyckel som användaren ännu inte sparat | Utfärdande och förberedelse väntar tills engångsvisningen har stängts. |
+| 6. Hela engångsnyckeln kan läsas upp automatiskt som status | Automatiskt uppläst status innehåller bara instruktionen. |
+| 7. Ett bekräftat skapande kan se misslyckat ut när nyckellistan inte går att läsa om | Skapandebesked, engångsnyckel och listfel visas var för sig. |
+| 8. Ett osäkert eller ofullständigt skrivsvar kan följas av ett nytt utfärdande | Användaren får kontrollera listan innan nästa utfärdande. |
+| 9. Ett blankt nyckelnamn eller tomt behörighetsval kan skickas till servern | Formuläret kontrollerar namn och val först. |
+| 10. En misslyckad villkorsläsning saknar en egen återställningsväg | Villkorspanelen kan hämta om den aktuella versionen. |
+| 11. Villkorslänkar och historik kan visas från ett ofullständigt svar | Version, dokumentreferens, hash och historik kontrolleras före visning. |
+| 12. Ett gammalt godkännande kan följa med efter en versionskonflikt | Kryssrutan nollställs och aktuell version måste hämtas och granskas. |
+| 13. Omläsning efter en planversionskonflikt kan radera användarens lokala val | Ett osparat val bevaras när den sparade revisionen hämtas. |
+| 14. Ett oförändrat planval kan skickas om och ett osparat val saknar återställningsväg | Endast ändringar kan sparas och den sparade versionen kan återställas i formuläret. |
+| 15. Ett planval kan visas som sparat utan bekräftad revision och rätt värde | Sparbesked kräver det inskickade värdet och en ny revision. |
+
+Verifieringen använder syntetiska arbetsytor, API-nycklar och kontrollerade API-svar.

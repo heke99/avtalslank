@@ -2910,6 +2910,7 @@ test('workspace owner grants and revokes case access to exactly one agreement', 
   await expect(page.getByText("Åtkomst-ID "+grantId)).toBeVisible();
   await page.getByRole("button",{name:"Återkalla supportåtkomst"}).click();
   await expect(page.getByText("Supportåtkomsten har återkallats.")).toBeVisible();
+  await expect(page.getByRole("button",{name:"Hämta senaste supportåtkomster"})).toBeEnabled();
   expect(changes).toEqual(["grant","list","revoke","list"]);
 });
 
@@ -3924,4 +3925,83 @@ test("an unconfirmed draft copy cannot be submitted a second time in the same fo
   await expect(copy).toBeDisabled();
   await expect(page.getByRole("heading",{name:"Källavtal"})).toBeVisible();
   expect(writes).toBe(1);
+});
+
+test("API key receipt and secret survive a failure to refresh key metadata", async ({page}) => {
+  await workspace(page);
+  let created = false;
+  await page.route("**/v1/security/keys?**",route=>created
+    ? route.fulfill({status:400,json:{error:{code:"REQUEST_FAILED"}}})
+    : route.fulfill({json:{data:[]}}));
+  await page.route("**/v1/security/keys",route=>{
+    created = true;
+    return route.fulfill({json:{data:{id:"synthetic-key",key:"al_live_synthetic_key"}}});
+  });
+  await page.getByRole("button",{name:"API & integration"}).click();
+  await page.getByLabel("Nyckelnamn").fill("Testintegration");
+  const create = page.getByRole("button",{name:"Skapa API-nyckel",exact:true});
+  await create.click();
+  await expect(page.getByText("API-nyckeln är skapad.",{exact:true})).toBeVisible();
+  await expect(page.getByText("Nyckellistan kunde inte uppdateras.",{exact:false})).toBeVisible();
+  await expect(page.getByText("al_live_synthetic_key",{exact:true})).toBeVisible();
+  await expect(page.getByRole("status").filter({hasText:"al_live_synthetic_key"})).toHaveCount(0);
+  await expect(create).toBeDisabled();
+  await page.getByRole("button",{name:"Jag har sparat nyckeln"}).click();
+  await expect(page.getByText("al_live_synthetic_key",{exact:true})).toHaveCount(0);
+});
+
+test("plan preference retains the local choice when reloading after a revision conflict", async ({page}) => {
+  await workspace(page);
+  let revision = 0;
+  let attempts = 0;
+  await page.route("**/v1/plan-preference?**",route=>route.fulfill({json:{data:{
+    plan:revision ? "team" : null,revision,canManage:true,updatedAt:revision?"2026-12-03T10:00:00Z":null,
+  }}}));
+  await page.route("**/v1/plan-preference",route=>{
+    attempts++;
+    const body = route.request().postDataJSON();
+    expect(body.plan).toBe("api");
+    if (attempts === 1) {
+      expect(body.revision).toBe(0);
+      revision = 1;
+      return route.fulfill({status:409,json:{error:{code:"VERSION_CONFLICT"}}});
+    }
+    expect(body.revision).toBe(1);
+    return route.fulfill({json:{data:{plan:"api",revision:2,canManage:true,updatedAt:"2026-12-03T10:00:00Z"}}});
+  });
+  await page.getByRole("button",{name:"Inställningar",exact:true}).click();
+  const select = page.getByLabel("Upplägg",{exact:true});
+  await select.selectOption("api");
+  const save = page.getByRole("button",{name:"Spara planintresse",exact:true});
+  await save.click();
+  await expect(save).toBeDisabled();
+  await page.getByRole("button",{name:"Hämta sparat val"}).click();
+  await expect(select).toHaveValue("api");
+  await save.click();
+  await expect(page.getByText("Planintresset har sparats.",{exact:true})).toBeVisible();
+  await expect(save).toBeDisabled();
+  expect(attempts).toBe(2);
+});
+
+test("changing legal terms resets acceptance and requires reviewing the current version",async({page})=>{
+  await workspace(page);
+  let version = "2026-11-17";
+  await page.route("**/v1/account/legal",route=>{
+    if (route.request().method() === "POST") {
+      version = "2026-12-03";
+      return route.fulfill({status:409,json:{error:{code:"LEGAL_VERSION_CHANGED"}}});
+    }
+    return route.fulfill({json:{data:{document:{version,sha256:"a".repeat(64),url:"/legal/"+version+"/villkor.html"},
+      accepted:false,acceptedAt:null,history:[]}}});
+  });
+  await page.getByRole("button",{name:"Inställningar",exact:true}).click();
+  const checkbox = page.getByLabel("Jag accepterar kontovillkoren för mitt konto.");
+  await checkbox.check();
+  const submit = page.getByRole("button",{name:"Acceptera kontovillkor"});
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await page.getByRole("button",{name:"Hämta kontovillkoren igen"}).click();
+  await expect(page.getByRole("link",{name:"Läs kontovillkor, version 2026-12-03"})).toBeVisible();
+  await expect(checkbox).not.toBeChecked();
+  await expect(submit).toBeDisabled();
 });
