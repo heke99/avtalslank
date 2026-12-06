@@ -3280,3 +3280,108 @@ test("owner sees support authorization expire in the open list", async ({page}) 
   await expect(page.getByRole("button",{name:"Återkalla supportåtkomst"})).toHaveCount(0);
   await expect(page.getByText("Utgången",{exact:false})).toBeVisible();
 });
+
+test("signing review rejects an invalid quote and requests fresh approval after a price change", async ({page}) => {
+  await editorWorkspace(page);
+  await page.route("**/rest/v1/rpc/al_capabilities", route => route.fulfill({json:[{method:"email_approval",enabled:true}]}));
+  let quoteReads = 0;
+  let sends = 0;
+  await page.route("**/v1/envelopes/*/quote?**", route => {
+    const read = ++quoteReads;
+    return route.fulfill({json:{data:{
+      hash:read===1?"":String(read).repeat(64),documents:1,signers:1,unitOre:read*125,totalOre:read*125,
+    }}});
+  });
+  await page.route("**/v1/envelopes/*/send?**", route => {
+    sends++;
+    return route.fulfill({status:409,json:{error:{code:"PRICE_CHANGED"}}});
+  });
+  await page.reload();
+  await expect(page.getByRole("heading",{name:"Mallavtal"})).toBeVisible();
+  await page.getByRole("button",{name:/Granska & skicka/}).click();
+  const send = page.getByRole("button",{name:"Skicka för signering",exact:true});
+  const approval = page.getByLabel("Jag godkänner priset för detta utskick");
+  await expect(page.getByRole("alert")).toContainText("Tjänsten gav ett oväntat svar");
+  await expect(send).toBeDisabled();
+  await page.getByRole("button",{name:"Hämta aktuellt signeringspris"}).click();
+  await approval.check();
+  await send.click();
+  await expect.poll(() => quoteReads).toBe(3);
+  await expect(approval).toBeVisible();
+  await expect(approval).not.toBeChecked();
+  await expect(send).toBeDisabled();
+  expect(sends).toBe(1);
+});
+
+test("confirmed recipient company save survives an unavailable draft refresh", async ({page}) => {
+  await editorWorkspace(page);
+  await page.route("**/rest/v1/rpc/al_capabilities", route => route.fulfill({json:[{method:"email_approval",enabled:true}]}));
+  await page.route("**/v1/envelopes/*/quote?**", route => route.fulfill({json:{data:{
+    hash:"a".repeat(64),documents:1,signers:1,unitOre:250,totalOre:250,
+  }}}));
+  let writes = 0;
+  let refreshAvailable = false;
+  await page.route("**/v1/envelopes/*/party?**", async route => {
+    writes++;
+    expect(route.request().postDataJSON()).toMatchObject({companyName:"Partex AB",registrationNumber:"5568554884"});
+    await route.fulfill({json:{data:{ok:true}}});
+  });
+  await page.route("**/rest/v1/al_envelopes?**", route => {
+    if (!writes || !new URL(route.request().url()).searchParams.has("id")) return route.fallback();
+    if (!refreshAvailable) return route.fulfill({status:503,json:{message:"UNAVAILABLE"}});
+    return route.fulfill({json:{id:editorEnvelopeId,organization_id:org,title:"Mallavtal",message:"",
+      status:"draft",generation:2,sequential:false,expires_days:14,updated_at:"2026-11-15T23:30:00Z"}});
+  });
+  await page.reload();
+  await expect(page.getByRole("heading",{name:"Mallavtal"})).toBeVisible();
+  await page.getByRole("button",{name:/Granska & skicka/}).click();
+  const approval = page.getByLabel("Jag godkänner priset för detta utskick");
+  await approval.check();
+  await page.getByText("Företagsuppgifter för Mottagaren",{exact:true}).click();
+  const form = page.locator("details").filter({hasText:"Företagsuppgifter för Mottagaren"});
+  await form.getByLabel("Företagsnamn").fill("  Partex AB  ");
+  await form.getByLabel("Organisationsnummer").fill("556855-4881");
+  const save = form.getByRole("button",{name:"Spara mottagarens företag"});
+  await save.click();
+  await expect(form.getByRole("alert")).toHaveText("Ange ett giltigt organisationsnummer med tio siffror.");
+  expect(writes).toBe(0);
+  await form.getByLabel("Organisationsnummer").fill("556855-4884");
+  await save.click();
+  await expect(form.getByText("Mottagarens företagsuppgifter har sparats.")).toBeVisible();
+  await expect(page.getByText("Avtalsunderlaget kunde inte uppdateras efter ändringen.",{exact:false})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Skicka för signering",exact:true})).toBeDisabled();
+  await expect(save).toBeDisabled();
+  refreshAvailable = true;
+  await page.getByRole("button",{name:"Hämta uppdaterat avtalsunderlag"}).click();
+  await expect(approval).toBeVisible();
+  await expect(approval).not.toBeChecked();
+  expect(writes).toBe(1);
+});
+
+test("field template explains when the target PDF has too few pages", async ({page}) => {
+  const state = await editorWorkspace(page);
+  await page.route("**/rest/v1/al_templates?**", route => route.fulfill({json:[
+    {...editorTemplate,fields:[{...editorTemplate.fields[0],page:4}]},
+  ]}));
+  await page.getByRole("button",{name:/Dokument/}).first().click();
+  await page.getByRole("button",{name:/Uppgifter/}).click();
+  await page.getByLabel("Fältmall att använda").selectOption(editorTemplate.id);
+  await page.getByLabel("Mallens måldokument").selectOption(editorDocId);
+  await page.getByLabel("Mottagare för Kund").selectOption(editorRecipientId);
+  await expect(page.getByText("Mallen innehåller fält på sida 5. Välj en PDF med minst 5 sidor.")).toBeVisible();
+  await expect(page.getByRole("button",{name:"Lägg in mallens fält"})).toBeDisabled();
+  expect(state.saved()).toHaveLength(0);
+});
+
+test("rapid repeated template application copies its fields only once", async ({page}) => {
+  const state = await editorWorkspace(page);
+  await page.getByLabel("Fältmall att använda").selectOption(editorTemplate.id);
+  await page.getByLabel("Mallens måldokument").selectOption(editorDocId);
+  await page.getByLabel("Mottagare för Kund").selectOption(editorRecipientId);
+  await page.getByRole("button",{name:"Lägg in mallens fält"}).evaluate((button: HTMLButtonElement) => {
+    button.click();
+    button.click();
+  });
+  await page.getByRole("button",{name:"Spara dokumentfält",exact:true}).click();
+  await expect.poll(() => state.saved()).toHaveLength(1);
+});

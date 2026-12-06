@@ -2,7 +2,8 @@ import { forgetRecoverySession, isRecoverySession } from "./recovery-session";
 import { createPdfPreviewCache } from "./PdfFieldPage";
 import {PdfTemplateEditor,type PdfTemplate,type CreatePdfDraft} from "./PdfTemplateEditor";
 import {bounded} from "./session";
-import {SignedAgreementSearch,PriceReview,RecipientCompany} from "./SignedAgreements";
+import {SignedAgreementSearch} from "./SignedAgreements";
+import {PriceReview, RecipientCompany} from "./SendingReview";
 import {MyCommercial} from "./CommercialAdmin";
 import AuthConfirmation from "./AuthConfirmation";
 import PlatformAdmin,{PlatformAdminLink} from "./PlatformAdmin";
@@ -103,6 +104,8 @@ type Recipient = {
   method: SigningMethod;
   position: number;
   status: string;
+  company_name?: string | null;
+  registration_number?: string | null;
 };
 function recipientStatusLabel(status: string) {
   switch (status) {
@@ -1448,7 +1451,18 @@ function EnvelopeDetail({
       recipientHeading.current?.focus();
     }
   }, [step]);
-  function goStep(next:number){if(next===step)return;if(fieldsDirty&&!confirm("Dokumentfälten är inte sparade. Lämna steget och kasta ändringarna?"))return;setFieldsDirty(false);setStep(next);}
+  const companyOperation = useRef(false);
+  const sending = useRef(false);
+  const [quoteAttempt, refreshQuote] = useState(0);
+  const [companyUpdating, setCompanyUpdating] = useState(false);
+  const [companyRefreshError, setCompanyRefreshError] = useState("");
+  function goStep(next: number) {
+    if (next === step || companyOperation.current) return;
+    if (fieldsDirty && !confirm("Dokumentfälten är inte sparade. Lämna steget och kasta ändringarna?")) return;
+    if (step === 3) setPriceHash("");
+    setFieldsDirty(false);
+    setStep(next);
+  }
   const recipientForm=useRef<HTMLFormElement>(null);
   const advanceAfterRecipient=useRef<number|null>(null);
   const documentRequest = useRef(0);
@@ -1496,7 +1510,7 @@ function EnvelopeDetail({
   const dirty=e.status==='draft'&&(title!==e.title||message!==e.message||sequential!==e.sequential||expiresDays!==e.expires_days||fieldsDirty);
   useEffect(()=>{onDirty(dirty);return()=>onDirty(false);},[dirty,onDirty]);
   useEffect(()=>{const leave=(event:BeforeUnloadEvent)=>{if(dirty){event.preventDefault();event.returnValue='';}};const save=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'&&draftForm.current){event.preventDefault();if(!busy)draftForm.current.requestSubmit();}};window.addEventListener('beforeunload',leave);window.addEventListener('keydown',save);return()=>{window.removeEventListener('beforeunload',leave);window.removeEventListener('keydown',save);};},[dirty,busy]);
-  async function loadDocuments() {
+  async function loadDocuments(requireCurrent = false) {
     const request = ++documentRequest.current;
     try {
       const result = await bounded(supabase.from("al_documents").select("*").eq("envelope_id", e.id));
@@ -1506,9 +1520,10 @@ function EnvelopeDetail({
       setDocumentLoad({ error: "" });
     } catch (error) {
       if (request === documentRequest.current) setDocumentLoad({ error: displayError(error) });
+      if (requireCurrent) throw error;
     }
   }
-  async function loadRecipients() {
+  async function loadRecipients(requireCurrent = false) {
     const request = ++recipientRequest.current;
     try {
       const result = await bounded(supabase.from("al_recipients").select("*").eq("envelope_id", e.id).order("position"));
@@ -1518,6 +1533,7 @@ function EnvelopeDetail({
       setRecipientLoad({ error: "" });
     } catch (error) {
       if (request === recipientRequest.current) setRecipientLoad({ error: displayError(error) });
+      if (requireCurrent) throw error;
     }
   }
   async function load() {
@@ -1553,12 +1569,50 @@ function EnvelopeDetail({
     setDraftConflict(false);
     onSaved(server);
   }
-  async function refreshDraft() {
+  async function refreshDraft(requireCurrent = false) {
     const result = await bounded(supabase.from("al_envelopes").select("*")
       .eq("organization_id", orgId).eq("id", e.id).single());
     if (result.error) throw result.error;
     reconcileDraft(result.data);
-    await load();
+    const reads = await Promise.allSettled([loadDocuments(requireCurrent), loadRecipients(requireCurrent)]);
+    const failed = reads.find(read => read.status === "rejected");
+    if (failed?.status === "rejected") throw failed.reason;
+  }
+  async function refreshCompanyDetails() {
+    try {
+      await refreshDraft(true);
+      setCompanyRefreshError("");
+    } catch (reason) {
+      setCompanyRefreshError(displayError(reason));
+    }
+  }
+
+  async function updateRecipientCompany(
+    recipientId: string,
+    company: {companyName: string; registrationNumber: string},
+    confirmed: () => void,
+  ) {
+    if (companyOperation.current || sending.current || busy || dirty || locked || companyRefreshError) return;
+    companyOperation.current = true;
+    setCompanyUpdating(true);
+    setPriceHash("");
+    try {
+      const result = await envelopeApi(orgId, e.id, "party", {recipientId, ...company});
+      if (result?.ok !== true) throw Error("INVALID_RESPONSE");
+      confirmed();
+    } finally {
+      await refreshCompanyDetails();
+      companyOperation.current = false;
+      setCompanyUpdating(false);
+    }
+  }
+
+  async function retryCompanyRefresh() {
+    if (companyOperation.current) return;
+    companyOperation.current = true;
+    setCompanyUpdating(true);
+    try { await refreshCompanyDetails(); }
+    finally { companyOperation.current = false; setCompanyUpdating(false); }
   }
   async function reloadAfterEdit() {
     await refreshDraft();
@@ -1618,6 +1672,8 @@ function EnvelopeDetail({
     return ()=>window.clearInterval(timer);
   },[scanning,busy,locked,e.id]);
   const issues = detailsLoaded ? signingReadiness(documents, recipients, capabilities) : [];
+  const canReview = detailsLoaded && issues.length === 0 && !dirty && !companyUpdating && !companyRefreshError;
+  const canSend = !busy && !locked && canReview && Boolean(priceHash) && sendReadiness?.ready === true;
 
   return (
     <>
@@ -2032,9 +2088,7 @@ function EnvelopeDetail({
                     <li key={i}>{i}</li>
                   ))}
                 </ul>
-                <p>
-                  Ditt utkast är sparat. Ingen signeringsinbjudan har skickats.
-                </p>
+                <p>Ingen signeringsinbjudan har skickats.</p>
               </div>
             )}
             {!locked && detailsLoaded && issues.length === 0 && !sendReadiness?.ready && (
@@ -2047,14 +2101,27 @@ function EnvelopeDetail({
                 </button>}
               </div>
             )}
-            {!locked&&<><PriceReview orgId={orgId} envelopeId={e.id} generation={e.generation} documentIds={documents.map(d=>d.id)} recipientIds={recipients.map(r=>r.id)} onAccept={setPriceHash} autoLoad={detailsLoaded&&issues.length===0}/>{recipients.map(r=><RecipientCompany key={r.id} orgId={orgId} envelopeId={e.id} recipient={r} onSaved={()=>{setPriceHash('');void action(refreshDraft);}}/>)}</>}
+            {!locked && <>
+              <PriceReview key={quoteAttempt} orgId={orgId} envelopeId={e.id} generation={e.generation} documentIds={documents.map(d => d.id)}
+                recipientIds={recipients.map(r => r.id)} onAccept={setPriceHash} autoLoad={canReview}/>
+              {companyUpdating && <p aria-live="polite">Uppdaterar avtalsunderlaget…</p>}
+              {companyRefreshError && <p role="alert">
+                Avtalsunderlaget kunde inte uppdateras efter ändringen. {companyRefreshError}{" "}
+                <button type="button" className="secondary" disabled={companyUpdating || busy} onClick={() => void retryCompanyRefresh()}>
+                  Hämta uppdaterat avtalsunderlag
+                </button>
+              </p>}
+              {recipients.map(recipient => <RecipientCompany key={recipient.id} recipient={recipient}
+                disabled={busy || dirty || companyUpdating || Boolean(companyRefreshError)} onSave={updateRecipientCompany}/>)}
+            </>}
             <div className="actions">
               <button
                 className="secondary danger"
                 disabled={
-                  busy || !["draft", "sent", "in_progress"].includes(e.status)
+                  busy || companyUpdating || !["draft", "sent", "in_progress"].includes(e.status)
                 }
                 onClick={() => {
+                  if (companyOperation.current) return;
                   if (
                     window.confirm(
                       e.status === "draft"
@@ -2075,17 +2142,30 @@ function EnvelopeDetail({
               </button>
               {!locked && <button
                 className="primary"
-                disabled={busy || locked || dirty || !detailsLoaded || issues.length > 0 || !priceHash || !sendReadiness?.ready}
-                onClick={() =>
-                  action(async () => {
-                    onSaved({
-                      ...e,
-                      ...(await envelopeApi(orgId, e.id, "send", {
-                        generation: e.generation,priceHash,
-                      })),
-                    });
-                  })
-                }
+                disabled={!canSend}
+                onClick={() => {
+                  if (!canSend || companyOperation.current || sending.current) return;
+                  sending.current = true;
+                  void action(async () => {
+                    try {
+                      onSaved({
+                        ...e,
+                        ...(await envelopeApi(orgId, e.id, "send", {
+                          generation: e.generation, priceHash,
+                        })),
+                      });
+                    } catch (reason) {
+                      if (reason instanceof Error && ["PRICE_CHANGED", "VERSION_CONFLICT"].includes(reason.message)) {
+                        setPriceHash("");
+                        await refreshCompanyDetails();
+                        refreshQuote(current => current + 1);
+                      }
+                      throw reason;
+                    } finally {
+                      sending.current = false;
+                    }
+                  });
+                }}
               >
                 Skicka för signering
                 <ArrowUpRight size={16} />

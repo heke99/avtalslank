@@ -351,3 +351,25 @@ Kontrollerna i webben kompletterar tjänstens befintliga kontroll av signeringsl
 | 15. Avtalsstatus i supportärendet ligger kvar efter att panelen stängts | Panelen rensar statusen och bortser från ett svar som tillhör en tidigare öppning. |
 
 Ändringarna berör webben. Befintliga kontroller av arbetsyta, roll, avtal, jobbstatus och åtkomstfrist i API och databas ligger till grund för vad gränssnittet visar.
+
+### Utskicksgranskning, företagsuppgifter och fältmallar
+
+| Fynd | Rättning |
+| --- | --- |
+| 1. Ett prissvar utan användbar referens kan visas och godkännas | Referens och belopp kontrolleras innan priset visas. |
+| 2. Ett ofullständigt granskningsunderlag kan krascha granskningen | Dokument, mottagare och fält kontrolleras före visning. |
+| 3. Ett svar kan ange både kostnadsfri signering och ett debiterbart belopp | Uppgiften om kostnadsfri signering kräver totalsumma noll. |
+| 4. Flera klick kan starta överlappande prisuppdateringar | Prisuppdateringen har ett omedelbart anropslås. |
+| 5. Granskningen kan visa ett pris medan avtalet har osparade ändringar | Prisunderlag och godkännande spärras tills den aktuella versionen går att granska. |
+| 6. Ett ändrat pris kan lämna det gamla godkännandet tillgängligt efter avvisat utskick | Pris- och versionskonflikter hämtar aktuellt underlag och begär nytt godkännande. |
+| 7. Ett utskick eller en annan företagsändring kan startas under pågående sparning | Företagsändringar, återkallning och utskick spärras under uppdateringen. |
+| 8. Ett felaktigt organisationsnummer ger ett generellt serverfel | Mottagarformuläret återanvänder nummersvalideringen och fokuserar rätt fält. |
+| 9. Ett bekräftat sparande kan se misslyckat ut när avtalet inte kan läsas om | Sparbekräftelsen behålls och omläsningen kan göras separat innan utskick. |
+| 10. Ett öppet formulär kan visa äldre företagsuppgifter efter en uppdatering | Uppdaterade servervärden visas när användaren inte har osparad inmatning. |
+| 11. En tom eller väntande mallista ser ut som en färdig lista utan val | Mallväljaren visar laddning, tomt läge och återförsök vid läsfel. |
+| 12. Ett oväntat mallsvar eller en ogiltig fältlayout ger fel först vid kopiering | Listan och den valda mallens innehåll kontrolleras innan den kan användas. |
+| 13. Gammal mallversion, otillgängligt måldokument eller borttagen mottagare kan lämna gamla val kvar | Berörda val återställs när deras underlag försvinner eller ändras. |
+| 14. Det märks först vid kopiering att mål-PDF:en är för kort | Mallen visar vilken sidgräns PDF:en måste klara innan den kan användas. |
+| 15. Samtidiga klick kan tillämpa samma mall på samma uppsättning fält | Efter en kopiering måste fältlistan uppdateras innan nästa klick kan tillämpa mallen. |
+
+Granskningen och fältkopieringen ligger i webben. Befintliga serverkontroller för avtalsversion, prisreferens, fält, arbetsyta och signeringsberedskap används vid sparning och utskick.
