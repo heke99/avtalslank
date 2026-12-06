@@ -1015,7 +1015,7 @@ test('template search and editor persist roles, required flags and page geometry
  let payload:any;page.on('request',r=>{if(r.url().endsWith('/al_save_template'))payload=r.postDataJSON();});await dialog.getByRole('button',{name:'Spara fältmall',exact:true}).click();await expect(dialog).toHaveCount(0);expect(payload.p_fields[0]).toMatchObject({recipientRole:'Firmatecknare',required:true,page:1,x:0.25});expect(payload.p_version).toBe(3);
 });
 test('template application requires role mapping, preserves changes until saved and submits the actual copied fields',async({page})=>{
- const state=await editorWorkspace(page);await page.getByLabel('Fältmall att använda').selectOption(editorTemplate.id);await page.getByLabel('Mallens måldokument').selectOption(editorDocId);await page.getByRole('button',{name:'Lägg in mallens fält'}).click();await expect(page.getByRole('alert')).toContainText('Välj en mottagare för varje roll');await page.getByLabel('Mottagare för Kund').selectOption(editorRecipientId);await page.getByRole('button',{name:'Lägg in mallens fält'}).click();await expect(page.getByRole('button',{name:'Spara och granska'})).toBeDisabled();
+ const state=await editorWorkspace(page);await page.getByLabel('Fältmall att använda').selectOption(editorTemplate.id);await page.getByLabel('Mallens måldokument').selectOption(editorDocId);await expect(page.getByRole('button',{name:'Lägg in mallens fält'})).toBeDisabled();await expect(page.getByText('Koppla rollen Kund till en mottagare för att lägga in fälten.')).toBeVisible();await page.getByLabel('Mottagare för Kund').selectOption(editorRecipientId);await page.getByRole('button',{name:'Lägg in mallens fält'}).click();await expect(page.getByRole('button',{name:'Spara och granska'})).toBeDisabled();
  page.once('dialog',d=>d.dismiss());await page.locator('.steps button').nth(0).click();await expect(page.getByRole('button',{name:'Spara dokumentfält',exact:true})).toBeVisible();await page.getByRole('button',{name:'Spara dokumentfält',exact:true}).click();await expect(page.getByRole('button',{name:'Spara och granska'})).toBeEnabled();expect(state.saved()).toHaveLength(1);expect(state.saved()[0]).toMatchObject({documentId:editorDocId,recipientId:editorRecipientId,label:'Kundnamn',required:false});expect(state.saved()[0].id).not.toBe('source-field');
  await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:'.verification/template-application.png',fullPage:true,animations:'disabled'});await page.setViewportSize({width:390,height:844});await expect.poll(()=>page.locator('.sidebar').evaluate(el=>el.getBoundingClientRect().right)).toBeLessThanOrEqual(0);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:'.verification/template-application-mobile.png',fullPage:true,animations:'disabled'});
 });
@@ -1117,7 +1117,7 @@ test("workspace opens for password sessions with a previously enrolled factor", 
  let release!:()=>void;const wait=new Promise<void>(resolve=>release=resolve);let pending=false;
  await page.route('**/v1/security/keys**',async r=>{if(r.request().method()!=='GET')return r.fallback();if(new URL(r.request().url()).searchParams.get('organizationId')===second)return r.fulfill({json:{data:[]}});pending=true;await wait;return r.fulfill({json:{data:[{id:'late',name:'Sent svar från Bolag A',prefix:'al_test',scopes:[],expires_at:null,revoked_at:null,last_used_at:null}]}});});
  // Existing key isolation must remain intact while read timeouts change.
- await page.getByRole('button',{name:'Företag & team',exact:true}).click();await page.getByRole('button',{name:'API & integration',exact:true}).click();await expect.poll(()=>pending).toBe(true);await page.getByLabel('Aktivt företag').selectOption(second);release();await expect(page.getByText('al_live_ui-only-test-key',{exact:true})).toHaveCount(0);await expect(page.getByText('Sent svar från Bolag A',{exact:true})).toHaveCount(0);await expect(page.getByRole('button',{name:'Skapa API-nyckel',exact:true})).toBeEnabled();
+ await page.getByRole('button',{name:'Företag & team',exact:true}).click();await page.getByRole('button',{name:'API & integration',exact:true}).click();await expect.poll(()=>pending).toBe(true);await page.getByRole("button", { name: "Välj arbetsyta" }).click();await page.getByLabel('Aktivt företag').selectOption(second);release();await expect(page.getByText('al_live_ui-only-test-key',{exact:true})).toHaveCount(0);await expect(page.getByText('Sent svar från Bolag A',{exact:true})).toHaveCount(0);await expect(page.getByRole('button',{name:'Skapa API-nyckel',exact:true})).toBeEnabled();
  });
 
 test('price offer from the previous workspace disappears while the new offer loads',async({page})=>{
@@ -1125,7 +1125,7 @@ test('price offer from the previous workspace disappears while the new offer loa
  await page.route('**/rest/v1/al_organizations*',r=>r.fulfill({json:[{id:org,name:'Bolag A'},{id:second,name:'Bolag B'}]}));
  let release!:()=>void;const wait=new Promise<void>(resolve=>release=resolve);let pending=false;
  await page.route('**/rest/v1/rpc/al_my_commercial',async r=>{const isSecond=r.request().postDataJSON().p_org===second;if(isSecond){pending=true;await wait;}return r.fulfill({json:{reference:'test',snapshot:{name:isSecond?'Bolag B:s pris':'Bolag A:s pris',baseOre:1000,documentOre:0,includedDocuments:0,bindingMonths:0,noticeMonths:0}}});});
- await page.reload();await page.getByRole('button',{name:'Inställningar',exact:true}).click();await expect(page.getByText('Bolag A:s pris',{exact:true})).toBeVisible();await page.getByLabel('Aktivt företag').selectOption(second);await expect.poll(()=>pending).toBe(true);await expect(page.getByText('Bolag A:s pris',{exact:true})).toHaveCount(0);release();await expect(page.getByText('Bolag B:s pris',{exact:true})).toBeVisible();
+ await page.reload();await page.getByRole('button',{name:'Inställningar',exact:true}).click();await expect(page.getByText('Bolag A:s pris',{exact:true})).toBeVisible();await page.getByRole("button", { name: "Välj arbetsyta" }).click();await page.getByLabel('Aktivt företag').selectOption(second);await expect.poll(()=>pending).toBe(true);await expect(page.getByText('Bolag A:s pris',{exact:true})).toHaveCount(0);release();await expect(page.getByText('Bolag B:s pris',{exact:true})).toBeVisible();
 });
 
 test('unanswered draft mutation releases the form without automatically resubmitting',async({page})=>{
@@ -1143,7 +1143,7 @@ test('returning to the same workspace ignores an older agreement response',async
  await workspace(page);const second='99999999-9999-4999-8999-999999999999';await page.route('**/rest/v1/al_organizations*',r=>r.fulfill({json:[{id:org,name:'Bolag A'},{id:second,name:'Bolag B'}]}));
  let release!:()=>void;const wait=new Promise<void>(resolve=>release=resolve);let first=true,pending=false;
  await page.route('**/rest/v1/al_envelopes*',async r=>{const old=first;first=false;const requested=new URL(r.request().url()).searchParams.get('organization_id')?.slice(3)??org;if(old){pending=true;await wait;}return r.fulfill({json:requested===org?[{id:'33333333-3333-4333-8333-333333333331',organization_id:org,title:old?'Gammalt avtalssvar':'Aktuellt avtalssvar',status:'draft',generation:1,updated_at:'2026-11-17T10:00:00Z'}]:[]});});
- await page.reload();await expect.poll(()=>pending).toBe(true);await page.getByLabel('Aktivt företag').selectOption(second);await page.getByLabel('Aktivt företag').selectOption(org);await expect(page.getByText('Aktuellt avtalssvar',{exact:true})).toBeVisible();release();await expect(page.getByText('Gammalt avtalssvar',{exact:true})).toHaveCount(0);await expect(page.getByText('Aktuellt avtalssvar',{exact:true})).toBeVisible();
+ await page.reload();await expect.poll(()=>pending).toBe(true);await page.getByRole("button", { name: "Välj arbetsyta" }).click();await page.getByLabel('Aktivt företag').selectOption(second);await page.getByRole("button", { name: "Välj arbetsyta" }).click();await page.getByLabel('Aktivt företag').selectOption(org);await expect(page.getByText('Aktuellt avtalssvar',{exact:true})).toBeVisible();release();await expect(page.getByText('Gammalt avtalssvar',{exact:true})).toHaveCount(0);await expect(page.getByText('Aktuellt avtalssvar',{exact:true})).toBeVisible();
 });
 
 test('delivery read errors clear after recovery and never imply no deliveries',async({page})=>{
@@ -1193,7 +1193,7 @@ test('a slow older CSV file cannot replace a later file selection',async({page})
 });
 
 test('unanswered envelope detail read releases workspace actions with a visible timeout',async({page})=>{
- await workspace(page,[{id:editorEnvelopeId,organization_id:org,title:'Detaljkontroll',message:'',status:'draft',generation:1,sequential:false,expires_days:14,updated_at:new Date().toISOString()}]);await page.clock.install();let requested=false;await page.route('**/rest/v1/al_documents*',r=>{requested=true;return new Promise<void>(()=>{});});await page.getByRole('button',{name:'Öppna Detaljkontroll',exact:true}).click();await expect.poll(()=>requested).toBe(true);await page.clock.fastForward(13000);await expect(page.getByRole('alert')).toContainText('Begäran tog för lång tid');await page.getByRole('button',{name:'Tillbaka till avtal',exact:true}).click();await expect(page.getByRole('button',{name:'Nytt avtal',exact:true})).toBeEnabled();
+ await workspace(page,[{id:editorEnvelopeId,organization_id:org,title:'Detaljkontroll',message:'',status:'draft',generation:1,sequential:false,expires_days:14,updated_at:new Date().toISOString()}]);await page.clock.install();let requested=false;await page.route('**/rest/v1/al_documents*',r=>{requested=true;return new Promise<void>(()=>{});});await page.getByRole('button',{name:'Öppna Detaljkontroll',exact:true}).click();await expect.poll(()=>requested).toBe(true);await page.clock.fastForward(13000);await expect(page.getByRole('alert')).toContainText('Begäran tog för lång tid');await page.getByRole('button',{name:'Tillbaka till översikt',exact:true}).click();await expect(page.getByRole('button',{name:'Nytt avtal',exact:true})).toBeEnabled();
 });
 
 test("private onboarding opens the first draft directly", async ({ page }) => {
@@ -1253,7 +1253,7 @@ test("agreement filters reset when switching companies", async ({ page }) => {
   await page.getByRole("button", { name: "Avtal", exact: true }).click();
   await page.getByLabel("Sök avtal").fill("Avtal i A");
   await page.getByLabel("Filtrera avtal efter status").selectOption("draft");
-  await page.getByLabel("Aktivt företag").selectOption(otherOrg);
+  await page.getByRole("button", { name: "Välj arbetsyta" }).click();await page.getByLabel("Aktivt företag").selectOption(otherOrg);
   await expect(page.getByLabel("Sök avtal")).toHaveValue("");
   await expect(page.getByLabel("Filtrera avtal efter status")).toHaveValue("");
   await expect(page.getByRole("button", { name: "Öppna Avtal i B" })).toBeVisible();
@@ -1440,4 +1440,169 @@ test("delivery refresh holds its lock, updates recipients and leaves sent review
   await page.getByRole("button", { name: /Granska.*skicka/i }).click();
   await expect(page.getByText("Färdigt", { exact: true })).toBeVisible();
   await expect(page.getByText("Ditt utkast är sparat.", { exact: false })).toHaveCount(0);
+});
+
+test("workspace tabs support arrows, Home and End with a labelled panel", async ({ page }) => {
+  await workspace(page);
+  await page.getByRole("button", { name: "Företag & team" }).click();
+  const contacts = page.getByRole("tab", { name: "Kontakter" });
+  await contacts.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "Team", selected: true })).toBeFocused();
+  await expect(page.getByRole("tabpanel", { name: "Team" })).toBeVisible();
+  await page.keyboard.press("End");
+  await expect(page.getByRole("tab", { name: "Användning", selected: true })).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(contacts).toBeFocused();
+  await expect(page.getByRole("tabpanel", { name: "Kontakter" })).toBeVisible();
+});
+
+test("contact failure leaves team permissions usable and can be retried", async ({ page }) => {
+  await workspace(page);
+  let broken = true;
+  await page.route("**/rest/v1/al_contacts?**", route => broken
+    ? route.fulfill({ status: 400, json: { message: "Read failed" } })
+    : route.fulfill({ json: [] }));
+  await page.getByRole("button", { name: "Företag & team" }).click();
+  await expect(page.getByRole("alert")).toContainText("Kontaktregistret kunde inte läsas in");
+  await page.getByRole("tab", { name: "Team" }).click();
+  await expect(page.getByLabel("E-post för inbjudan")).toBeVisible();
+  await expect(page.getByText("Du", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Kontakter" }).click();
+  broken = false;
+  await page.getByRole("button", { name: "Försök igen" }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("unsaved contact fields survive a workspace tab change", async ({ page }) => {
+  await workspace(page);
+  await page.getByRole("button", { name: "Företag & team" }).click();
+  const panel = page.getByRole("tabpanel", { name: "Kontakter" });
+  await panel.getByLabel("Namn", { exact: true }).fill("Osparad kontakt");
+  await panel.getByLabel("E-post", { exact: true }).fill("draft@example.invalid");
+  await page.getByRole("tab", { name: "Team" }).click();
+  await page.getByRole("tab", { name: "Kontakter" }).click();
+  await expect(panel.getByLabel("Namn", { exact: true })).toHaveValue("Osparad kontakt");
+  await expect(panel.getByLabel("E-post", { exact: true })).toHaveValue("draft@example.invalid");
+});
+
+test("saving the company profile updates the sidebar without reloading agreements", async ({ page }) => {
+  await workspace(page);
+  await page.route("**/rest/v1/rpc/al_update_organization", route => route.fulfill({
+    json: { id: org, name: "Uppdaterat bolag", registration_number: "000000-0000" },
+  }));
+  await page.getByRole("button", { name: "Företag & team" }).click();
+  await page.getByRole("tab", { name: "Företagsprofil" }).click();
+  let agreementReads = 0;
+  page.on("request", r => { if (new URL(r.url()).pathname.endsWith("/al_envelopes")) agreementReads++; });
+  await page.getByLabel("Företagsnamn").fill("Uppdaterat bolag");
+  await page.getByRole("button", { name: "Spara företagsprofil" }).click();
+  await expect(page.locator(".sidebar .organization")).toContainText("Uppdaterat bolag");
+  expect(agreementReads).toBe(0);
+  await page.getByRole("button", { name: "Inställningar", exact: true }).click();
+  await expect(page.locator("main")).toContainText("Uppdaterat bolag");
+});
+
+test("activity search retains older loaded events when switching tabs", async ({ page }) => {
+  await workspace(page);
+  let requests = 0;
+  await page.route("**/rest/v1/rpc/al_activity", route => {
+    requests++;
+    const rows = route.request().postDataJSON().p_before_id
+      ? [{ id: "older", kind: "envelope.completed", created_at: "2026-11-15T10:00:00Z" }]
+      : Array.from({ length: 50 }, (_, index) => ({
+          id: String(index), kind: "organization.created", created_at: "2026-11-16T10:00:00Z",
+        }));
+    return route.fulfill({ json: rows });
+  });
+  await page.getByRole("button", { name: "Företag & team" }).click();
+  await page.getByRole("tab", { name: "Aktivitetslogg" }).click();
+  await page.getByRole("button", { name: "Visa äldre händelser" }).click();
+  await page.getByLabel("Sök i visade händelser").fill("färdigställt");
+  await expect(page.getByText("Avtal färdigställt", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Team" }).click();
+  await page.getByRole("tab", { name: "Aktivitetslogg" }).click();
+  await expect(page.getByLabel("Sök i visade händelser")).toHaveValue("färdigställt");
+  await expect(page.getByText("Avtal färdigställt", { exact: true })).toBeVisible();
+  expect(requests).toBe(2);
+});
+
+test("workspace selector separates switching from creating a company", async ({ page }) => {
+  await workspace(page);
+  await page.route("**/rest/v1/al_organizations*", route => route.fulfill({
+    json: [{ id: org, name: "Bolag A" }, { id: "99999999-9999-4999-8999-999999999999", name: "Bolag B" }],
+  }));
+  await page.reload();
+  const picker = page.getByRole("button", { name: "Välj arbetsyta" });
+  await picker.click();
+  await expect(picker).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByLabel("Aktivt företag").locator("option")).toHaveText(["Bolag A", "Bolag B"]);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("button", { name: "Skapa företag", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Skapa ett företagskonto" })).toBeVisible();
+});
+
+test("draft title is retained during navigation and detail return restores the source row", async ({ page }) => {
+  await workspace(page, [{
+    id: editorEnvelopeId, organization_id: org, title: "Testavtal", status: "draft",
+    generation: 1, updated_at: "2026-11-15T23:30:00Z",
+  }]);
+  await page.getByRole("button", { name: "Nytt avtal", exact: true }).click();
+  await page.getByLabel("Avtalets namn").fill("Påbörjad titel");
+  await page.getByRole("button", { name: "Mallar", exact: true }).click();
+  await page.getByRole("button", { name: "Avtal", exact: true }).click();
+  await page.getByRole("button", { name: "Nytt avtal", exact: true }).click();
+  await expect(page.getByLabel("Avtalets namn")).toHaveValue("Påbörjad titel");
+  await page.getByRole("button", { name: "Översikt", exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const row = page.getByRole("button", { name: "Öppna Testavtal", exact: true });
+  await row.click();
+  await page.getByRole("button", { name: "Tillbaka till översikt" }).click();
+  await expect(row).toBeFocused();
+  await page.getByRole("button", { name: "Visa alla" }).click();
+  await row.click();
+  await page.getByRole("button", { name: "Tillbaka till avtal" }).click();
+  await expect(row).toBeFocused();
+});
+
+test("field template labels distinguish duplicate names and open the applied document page", async ({ page }) => {
+  const otherDoc = "dddd3333-3333-4333-8333-333333333333";
+  const otherRecipient = "eeee2222-2222-4222-8222-222222222222";
+  const rows = [editorDocId, otherDoc].map((id, index) => ({
+    id, name: index ? "Bilaga B" : "Huvudavtal", status: "ready", page_count: 2,
+    storage_path: `${org}/${editorEnvelopeId}/${id}/original.pdf`,
+  }));
+  await workspace(page, [{
+    id: editorEnvelopeId, title: "Mallprov", organization_id: org, generation: 1,
+    status: "draft", updated_at: "2026-11-15T23:30:00Z",
+  }], [editorRecipientId, otherRecipient].map((id, index) => ({
+    id, name: "Samma namn", email: `person${index}@example.invalid`, method: "email_approval", position: index + 1,
+  })), [{ ...editorTemplate, fields: [{ ...editorTemplate.fields[0], page: 1 }] }], rows);
+  const { PDFDocument } = await import("pdf-lib");
+  const pdf = await PDFDocument.create();
+  pdf.addPage([600, 800]);
+  pdf.addPage([600, 800]);
+  const bytes = Buffer.from(await pdf.save());
+  await page.route("**/storage/v1/object/al-documents/**", route => route.fulfill({ body: bytes, contentType: "application/pdf" }));
+  await page.getByRole("button", { name: "Öppna Mallprov" }).click();
+  await page.getByRole("button", { name: /Uppgifter/ }).click();
+  await page.getByLabel("Fältmall att använda").selectOption(editorTemplate.id);
+  await page.getByLabel("Mallens måldokument").selectOption(otherDoc);
+  const mapping = page.getByLabel("Mottagare för Kund");
+  await expect(mapping.locator("option")).toHaveText(["Välj mottagare", "Samma namn · person0@example.invalid", "Samma namn · person1@example.invalid"]);
+  await mapping.selectOption(otherRecipient);
+  await page.getByRole("button", { name: "Lägg in mallens fält" }).click();
+  await expect(page.getByLabel("Dokument att förhandsvisa")).toHaveValue(otherDoc);
+  await expect(page.getByLabel("PDF-sida", { exact: true })).toHaveValue("1");
+});
+
+test("field step explains when the uploaded PDF is awaiting its scan", async ({ page }) => {
+  await workspace(page, [{
+    id: editorEnvelopeId, title: "Skanningsprov", organization_id: org, generation: 1,
+    status: "draft", updated_at: "2026-11-15T23:30:00Z",
+  }], [], [], [{ id: editorDocId, name: "Pågående.pdf", status: "pending_scan" }]);
+  await page.getByRole("button", { name: "Öppna Skanningsprov" }).click();
+  await page.getByRole("button", { name: /Uppgifter/ }).click();
+  await expect(page.getByText("Dokumentkontrollen pågår. Fält kan läggas till när en PDF har godkänts.")).toBeVisible();
+  await expect(page.getByText("Ladda upp en PDF i dokumentsteget.", { exact: false })).toHaveCount(0);
 });
