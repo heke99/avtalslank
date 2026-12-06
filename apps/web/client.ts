@@ -62,6 +62,7 @@ export const friendlyError = (message: string) =>
     WEBHOOK_MUST_BE_DISABLED: "Stäng av anslutningen innan du byter hemlighet.",
     WEBHOOK_DELIVERIES_PENDING: "Det finns pågående eller osäkra leveranser. Stäm av dem innan du byter hemlighet.",
     INVALID_PLAN: "Välj ett av de tillgängliga uppläggen.",
+    VERIFICATION_CODE_REQUIRED: "Ange verifieringskoden från mejlet.",
     INVALID_INVITATION: "Inbjudan är ogiltig, utgången eller gäller en annan verifierad e-postadress.",
     PACKAGE_USER_LIMIT: "Alla användarplatser är upptagna. Be arbetsytans ägare frigöra en plats eller ändra paketet.",
     ALREADY_MEMBER: "Personen är redan medlem i företaget.",

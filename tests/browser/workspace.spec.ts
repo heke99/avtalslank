@@ -75,7 +75,7 @@ async function workspace(page: Page, initialEnvelopes:Array<Record<string,unknow
     }else if(path.endsWith('/account/legal')){if(req.method()==='POST')legalAccepted=true;value={data:{document:{version:'2026-11-17',sha256:'a'.repeat(64),url:'/legal/2026-11-17/villkor.html'},accepted:legalAccepted,acceptedAt:legalAccepted?'2026-11-16T12:00:00Z':null,history:legalAccepted?[{version:'2026-11-17',sha256:'a'.repeat(64),acceptedAt:'2026-11-16T12:00:00Z'}]:[]}};
     }else if(path.endsWith('/plan-preference')){if(req.method()==='POST'){const b=req.postDataJSON();planState={...planState,plan:b.plan,revision:planState.revision+1,updatedAt:new Date().toISOString()};}value={data:planState};
     }else if(path.endsWith('/team/invitations')){
-      if(req.method()==='POST'){const b=req.postDataJSON();const i={id:'44444444-4444-4444-8444-444444444444',email:b.email,role:b.role,expires_at:new Date(Date.now()+86400000).toISOString()};invitations=[i];value={data:{...i,token:'a'.repeat(64)}};}else value={data:invitations};
+      if(req.method()==='POST'){const b=req.postDataJSON();const i={id:'44444444-4444-4444-8444-444444444444',email:b.email,role:b.role,expires_at:new Date(Date.now()+86400000).toISOString()};invitations=[i];value={data:{id:i.id,expiresAt:i.expires_at,token:'a'.repeat(64)}};}else value={data:invitations};
     }else if(path.endsWith('/team/revoke')){invitations=invitations.map(i=>({...i,revoked_at:new Date().toISOString()}));value={data:{revoked:true}};}
     else if(path.endsWith('/status'))value={data:{workerFresh:false,signingConfigured:true,deliveries:{pending:2}}};
     else if (path.endsWith("/prepare"))
@@ -878,7 +878,7 @@ test('account reauthentication, password confirmation and global signout use Aut
  await page.route('**/auth/v1/user',route=>{if(route.request().method()==='PUT'){const b=route.request().postDataJSON();expect(b.nonce).toBe('123456');expect(b.password).toBe('strong-test-password');changed=true;}return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({id:'22222222-2222-4222-8222-222222222222',email:'test@example.invalid'})});});
  await page.route('**/auth/v1/logout?scope=global',route=>{global=true;return route.fulfill({status:204});});
  await page.getByRole('button',{name:'Inställningar',exact:true}).click();await page.getByRole('button',{name:'Skicka verifieringskod',exact:true}).click();
- await expect(page.getByLabel('Verifieringskod från e-post')).toBeVisible();expect(reauth).toBe(true);await page.getByLabel('Verifieringskod från e-post').fill('123456');await page.getByLabel('Nytt lösenord',{exact:true}).fill('strong-test-password');await page.getByLabel('Bekräfta nytt lösenord').fill('different-password');await page.getByRole('button',{name:'Spara nytt lösenord'}).click();await expect(page.getByRole('status')).toContainText('stämmer inte');expect(changed).toBe(false);
+ await expect(page.getByLabel('Verifieringskod från e-post')).toBeVisible();expect(reauth).toBe(true);await page.getByLabel('Verifieringskod från e-post').fill('123456');await page.getByLabel('Nytt lösenord',{exact:true}).fill('strong-test-password');await page.getByLabel('Bekräfta nytt lösenord').fill('different-password');await page.getByRole('button',{name:'Spara nytt lösenord'}).click();await expect(page.getByRole('alert')).toContainText('stämmer inte');expect(changed).toBe(false);
  await page.getByLabel('Bekräfta nytt lösenord').fill('strong-test-password');await page.getByRole('button',{name:'Spara nytt lösenord'}).click();await expect(page.getByRole('status')).toContainText('Lösenordet är ändrat');expect(changed).toBe(true);
  page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Logga ut från alla enheter'}).click();await expect(page.getByRole('heading',{name:'Logga in',exact:true})).toBeVisible();expect(global).toBe(true);expect(await page.evaluate(ref=>localStorage.getItem(`sb-${ref}-auth-token`),ref)).toBeNull();
 });
@@ -891,7 +891,7 @@ test('sender reminder shows queue acceptance and cooldown errors',async({page})=
  const envelopeId='33333333-3333-4333-8333-333333333333',recipientId='55555555-5555-4555-8555-555555555555';
  await workspace(page,[{id:envelopeId,organization_id:org,title:'Pågående avtal',status:'sent',generation:1,sequential:false,expires_days:14,updated_at:new Date().toISOString()}],[{id:recipientId,name:'Testmottagare',email:'recipient@example.invalid',method:'email_approval',position:1,status:'pending'}]);
  let count=0;await page.route('**/envelopes/'+envelopeId+'/remind',route=>{expect(route.request().postDataJSON()).toMatchObject({organizationId:org,recipientId});count++;return route.fulfill({status:count===1?200:400,contentType:'application/json',body:JSON.stringify(count===1?{data:{queued:true,count:1}}:{error:{code:'REMINDER_COOLDOWN'}})});});
- await page.getByRole('button',{name:'Öppna Pågående avtal',exact:true}).click();await page.getByRole('button',{name:/Mottagare & metod/}).click();await page.getByRole('button',{name:'Skicka påminnelse'}).click();await expect(page.getByRole('status')).toContainText('utskickskön');await page.getByRole('button',{name:'Skicka påminnelse'}).click();await expect(page.getByRole('status')).toContainText('30 minuter');
+ await page.getByRole('button',{name:'Öppna Pågående avtal',exact:true}).click();await page.getByRole('button',{name:/Mottagare & metod/}).click();await page.getByRole('button',{name:'Skicka påminnelse'}).click();await expect(page.getByRole('status')).toContainText('utskickskön');await page.getByRole('button',{name:'Skicka påminnelse'}).click();await expect(page.getByRole('alert')).toContainText('30 minuter');
 });
 test('workspace onboarding derives real counts, filters and exports only visible own-company agreements',async({page})=>{
  const rows=[{id:'33333333-3333-4333-8333-333333333331',organization_id:org,title:'Zebra',status:'draft',generation:1,updated_at:'2026-11-15T23:30:00Z'},{id:'33333333-3333-4333-8333-333333333332',organization_id:org,title:'Alfa',status:'completed',generation:1,updated_at:'2026-11-14T10:00:00Z'},{id:'33333333-3333-4333-8333-333333333333',organization_id:'99999999-9999-4999-8999-999999999999',title:'Hemligt',status:'draft',generation:1,updated_at:'2026-11-16T10:00:00Z'}];
@@ -1448,7 +1448,7 @@ test("team invitation status and contact search explain unavailable actions", as
     const email = route.request().postDataJSON().email;
     return route.fulfill(email === "second@example.invalid"
       ? { status: 400, json: { error: { code: "REQUEST_FAILED" } } }
-      : { json: { data: { token: "a".repeat(64) } } });
+      : { json: { data: { id: "created", expiresAt: "2099-12-03T16:00:00Z", token: "a".repeat(64) } } });
   });
   await page.getByRole("button", { name: "Företag & team", exact: true }).click();
   await page.getByLabel("Sök kontakt").fill("Ingen match");
@@ -3384,4 +3384,156 @@ test("rapid repeated template application copies its fields only once", async ({
   });
   await page.getByRole("button",{name:"Spara dokumentfält",exact:true}).click();
   await expect.poll(() => state.saved()).toHaveLength(1);
+});
+
+test("revoked team invitation clears its visible link even when the list cannot update", async ({page}) => {
+  await workspace(page);
+  const id = "77777777-7777-4777-8777-777777777777";
+  const expiry = "2099-12-01T10:00:00Z";
+  const email = "invitee@example.invalid";
+  let created = false;
+  let revoked = false;
+  await page.route("**/v1/team/invitations", route => {
+    created = true;
+    return route.fulfill({json:{data:{id,token:"c".repeat(64),expiresAt:expiry}}});
+  });
+  await page.route("**/v1/team/invitations?**", route => revoked
+    ? route.fulfill({status:400,json:{error:{code:"REQUEST_FAILED"}}})
+    : route.fulfill({json:{data:created?[{id,email,role:"sender",expires_at:expiry}]:[]}}));
+  await page.route("**/v1/team/revoke", route => {
+    expect(route.request().postDataJSON().id).toBe(id);
+    revoked = true;
+    return route.fulfill({json:{data:{revoked:true}}});
+  });
+
+  await page.getByRole("button",{name:"Företag & team",exact:true}).click();
+  await page.getByRole("tab",{name:"Team",exact:true}).click();
+  await page.getByLabel("E-post för inbjudan").fill(email);
+  await page.getByRole("button",{name:"Skapa inbjudningslänk"}).click();
+  const link = page.getByLabel("Inbjudningslänk – visas bara nu");
+  await expect(link).toHaveValue(/c{64}$/);
+  await page.getByRole("button",{name:"Återkalla inbjudan"}).click();
+  await expect(link).toHaveCount(0);
+  await expect(page.getByText("Inbjudan har återkallats.",{exact:true})).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("Inbjudningslistan kunde inte hämtas.");
+  await expect(page.locator(".list-row").filter({hasText:email})).toContainText("Återkallad");
+});
+
+test("replacing or damaging an invitation fragment never accepts a different saved link", async ({page}) => {
+  await workspace(page);
+  const tokens: string[] = [];
+  await page.route("**/v1/team/accept", route => {
+    tokens.push(route.request().postDataJSON().token);
+    return route.fulfill({status:400,json:{error:{code:"INVALID_INVITATION"}}});
+  });
+  await page.goto("/join/#token=" + "a".repeat(64));
+  const accept = page.getByRole("button",{name:"Acceptera inbjudan"});
+  await expect(accept).toBeEnabled();
+  await page.evaluate(() => { location.hash = "token=trasig"; });
+  await expect(accept).toBeDisabled();
+  await expect(page.getByRole("alert")).toContainText("Inbjudningslänken saknas eller är ogiltig.");
+  await page.evaluate(() => { location.hash = "token=" + "b".repeat(64); });
+  await expect(accept).toBeEnabled();
+  await accept.click();
+  await expect(page.getByRole("alert")).toContainText("annan verifierad e-postadress");
+  expect(tokens).toEqual(["b".repeat(64)]);
+});
+
+test("an explicit team invitation can be accepted when browser storage is blocked for invitations", async ({page}) => {
+  await workspace(page);
+  await page.addInitScript(() => {
+    for (const method of ["getItem","setItem","removeItem"] as const) {
+      const original = Storage.prototype[method];
+      Object.defineProperty(Storage.prototype, method, {value:function(this: Storage, key: string, ...args: string[]) {
+        if (key === "al.join") throw new DOMException("Storage blocked","SecurityError");
+        return Reflect.apply(original,this,[key,...args]);
+      }});
+    }
+  });
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  let sent = "";
+  await page.route("**/v1/team/accept", route => {
+    sent = route.request().postDataJSON().token;
+    return route.fulfill({status:400,json:{error:{code:"INVALID_INVITATION"}}});
+  });
+  await page.goto("/join/#token=" + "d".repeat(64));
+  await page.getByRole("button",{name:"Acceptera inbjudan"}).click();
+  await expect(page.getByRole("alert")).toContainText("annan verifierad e-postadress");
+  expect(sent).toBe("d".repeat(64));
+  expect(errors).toEqual([]);
+});
+
+test("team invitation status expires while the list remains open", async ({page}) => {
+  await workspace(page);
+  await page.clock.install();
+  const expiry = new Date(await page.evaluate(() => Date.now()+60000)).toISOString();
+  await page.route("**/v1/team/invitations?**", route => route.fulfill({json:{data:[{
+    id:"88888888-8888-4888-8888-888888888888",email:"deadline@example.invalid",role:"reader",expires_at:expiry,
+  }]}}));
+  await page.getByRole("button",{name:"Företag & team",exact:true}).click();
+  await page.getByRole("tab",{name:"Team",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Återkalla inbjudan"})).toBeVisible();
+  await page.clock.fastForward(61000);
+  await expect(page.getByText("Utgången",{exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Återkalla inbjudan"})).toHaveCount(0);
+});
+
+test("late acceptance of an earlier invitation does not replace the new link in the same tab", async ({page}) => {
+  await workspace(page);
+  let release!: () => void;
+  const responseGate = new Promise<void>(resolve => {release=resolve;});
+  let requests = 0;
+  await page.route("**/v1/team/accept", async route => {
+    requests++;
+    const token = route.request().postDataJSON().token;
+    if (token === "e".repeat(64)) {
+      await responseGate;
+      return route.fulfill({json:{data:{accepted:true,organizationId:org}}});
+    }
+    expect(token).toBe("f".repeat(64));
+    return route.fulfill({status:400,json:{error:{code:"INVALID_INVITATION"}}});
+  });
+  await page.goto("/join/#token=" + "e".repeat(64));
+  const accept = page.getByRole("button",{name:"Acceptera inbjudan"});
+  await accept.click();
+  await expect.poll(() => requests).toBe(1);
+  await page.evaluate(() => {location.hash="token="+"f".repeat(64);});
+  await expect(accept).toBeEnabled();
+  const response = page.waitForResponse(item => item.url().endsWith("/v1/team/accept") && item.ok());
+  release();
+  await (await response).finished();
+  await accept.click();
+  await expect(page.getByRole("alert")).toContainText("annan verifierad e-postadress");
+  await expect(page).toHaveURL(/\/join\/#token=f{64}$/);
+  expect(requests).toBe(2);
+});
+
+test("account code request releases the UI after timeout and rejects a blank trimmed code", async ({page}) => {
+  await workspace(page);
+  await page.clock.install();
+  let requests = 0;
+  let passwordUpdates = 0;
+  await page.route("**/auth/v1/reauthenticate", route => {
+    if (++requests === 1) return new Promise<void>(() => {});
+    return route.fulfill({json:{}});
+  });
+  await page.route("**/auth/v1/user", route => {
+    if (route.request().method() === "PUT") passwordUpdates++;
+    return route.fulfill({json:{id:"22222222-2222-4222-8222-222222222222",email:"test@example.invalid"}});
+  });
+  await page.getByRole("button",{name:"Inställningar",exact:true}).click();
+  const request = page.getByRole("button",{name:"Skicka verifieringskod",exact:true});
+  await request.click();
+  await expect.poll(() => requests).toBe(1);
+  await expect(request).toBeDisabled();
+  await page.clock.fastForward(13000);
+  await expect(page.getByRole("alert")).toContainText("Begäran tog för lång tid.");
+  await request.click();
+  await page.getByLabel("Verifieringskod från e-post").fill("   ");
+  await page.getByLabel("Nytt lösenord",{exact:true}).fill("syntetiskt-losenord-123");
+  await page.getByLabel("Bekräfta nytt lösenord").fill("syntetiskt-losenord-123");
+  await page.getByRole("button",{name:"Spara nytt lösenord"}).click();
+  await expect(page.getByRole("alert")).toContainText("Ange verifieringskoden från mejlet.");
+  expect(passwordUpdates).toBe(0);
 });
