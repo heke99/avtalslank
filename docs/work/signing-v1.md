@@ -90,3 +90,11 @@ Dokumentregistreringen i etapp 2 använder nu samma jämförelse av dokument-ID,
 Återförsök för utskick som har sparats med granskningsbindningen kontrollerar den ursprungliga generationen och granskningshashen. Samma begäran returnerar tidigare utfall. Ändrad generation eller hash ger en konflikt. Provresan testar båda konflikterna innan den hämtar de två ursprungliga utskicksjobben. Tidigare frysta prisunderlag behåller sitt befintliga återförsöksbeteende.
 
 Ett dokument i ett utkast vars skanningsjobb har uttömt sina tekniska försök kan nu kontrolleras på nytt från webben. Samma jobb återgår till kön och en audithändelse registreras. Originalet ligger kvar. Proverna täcker behörighet per arbetsyta, upprepat anrop och att en PDF som underkänts av kontrollen inte kan återstartas via denna väg.
+
+### Sparpunkt inför överföring till main
+
+Arbetet från PR #5 omfattar granskningsbundna utskick och återförsök, gemensam beredskapskontroll för signeringsworkern, återupptagbar dokumentregistrering och omstart av tekniskt misslyckade skanningsjobb. Provresan omfattar två dokument och två mottagare till två slut-PDF:er och verifierat bevisarkiv med syntetisk skanning, e-post och lagring.
+
+Kodrevision `033c7f3` klarade 123 lokala verifieringsprov och två riktade Chromium-prov för dokumentregistrering och skanningsomstart. Tidigare revision `12efadc` klarade 70 Chromium-prov och GitHub Actions. Länken till PR #5 samlar revisionshistorik och CI-resultat.
+
+Originalregistret med de 218 fynden, byggplanen från 3 december och Engineering Startkit 3.1.0 saknades i arbetsytan. Avstämning per fynd-ID och verifiering av verklig extern leverans återstår. För att aktivera de nya databasfunktionerna tillämpas tilläggsmigrationerna före Edge-uppdateringen. Överföringen av Git-historiken till main är en separat åtgärd från den aktiveringen.
