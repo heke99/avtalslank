@@ -72,3 +72,25 @@ Next exact work: provision Avtalslänk's own runtime/scanner/shared signing key 
 | 15. Koden och de nya lösenorden går att ändra medan en verifiering pågår | Inmatningen låses tills begäran har fått ett besked. |
 
 Servern avgör medlemskap, inbjudans giltighet, verifierad e-postadress och lösenordsändring. Webbläsarproven använder syntetiska konton och kontrollerade API-svar.
+
+## Aktivitetslogg och månadsrapport
+
+| Fynd | Rättning |
+| --- | --- |
+| 1. Inträde på aktivitetsfliken under en annan åtgärd kan lämna loggen oläst. | Loggen läses första gången fliken öppnas med ett eget anropslås. |
+| 2. Ett misslyckat första svar visar varken ett lokalt fel eller en tydlig väg tillbaka. | Loggen visar fel och en knapp för att hämta den igen. |
+| 3. Ett misslyckat sidbyte kräver omläsning eller manuell omstart från senaste händelser. | Äldre händelser kan hämtas om från samma markör. |
+| 4. Överlappande sidor kan ge dubbla rader. | Sidor sammanfogas med händelse-ID som nyckel. |
+| 5. En server som återger samma sidmarkör kan lämna loggen i en upprepningsslinga. | En sida som inte flyttar markören avvisas medan redan lästa rader bevaras. |
+| 6. Ogiltiga aktivitetsrader kan ritas ut med fel datum eller göra vyn obrukbar. | Läsresultatet kontrolleras innan loggen uppdateras. |
+| 7. Ett tomt register går inte att skilja från en pågående laddning. | Vyn visar separat laddningsbesked, bekräftad tom historik och tomt sökresultat. |
+| 8. Tidigare rader kan exporteras medan loggen uppdateras eller efter en misslyckad omläsning. | Export väntar på att omläsningen ska lyckas. |
+| 9. Sökningen kan missa en avtalstitel som ändå visas på raden. | Sökning och presentation använder samma avtalsnamn. |
+| 10. Sökningen har ingen rensningsåtgärd som bevarar tangentbordsfokus. | Rensningsknappen återför fokus till sökfältet. |
+| 11. En långsam månadsrapport låser månadsvalet. | Valet går att ändra under läsning och gamla svar tillämpas bara på den begäran de tillhör. |
+| 12. Ett tomt eller ogiltigt månadsval kan lämnas till rapportfunktionen. | Månadens format och intervall kontrolleras före anrop. |
+| 13. En omläsning av samma månad tar bort redan bekräftade siffror vid fel. | Senast hämtad rapport för månaden visas med hämtningstid och ett uttryckligt läsfel. |
+| 14. Ett trasigt räknarsvar kan ge fel siffror eller slå ut rapporten. | Svar med ogiltiga värden eller avvikande period avvisas. |
+| 15. Betalstatus kan saknas utan besked eller visa tekniska prismodellskoder. | Status visas separat med svensk prismodell och ett besked när uppgifterna inte går att bekräfta. |
+
+Aktivitet och användning läses via befintliga serverfunktioner. Webbläsarproven använder syntetiska arbetsytor och kontrollerade rapportdata.
