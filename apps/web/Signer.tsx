@@ -39,8 +39,7 @@ export default function Signer() {
     [preview, setPreview] = useState<{ url: string; name: string } | null>(null),
     [openingDocument, setOpeningDocument] = useState<string | null>(null),
     [documentError, setDocumentError] = useState<{ id: string; message: string } | null>(null),
-    [seen, setSeen] = useState<string[]>([]),
-    [done, setDone] = useState("");
+    [seen, setSeen] = useState<string[]>([]);
   const [signedName,setSignedName]=useState(""),[personalNumber,setPersonalNumber]=useState("");
   const decision = useRef<unknown>(null);
   async function request(action: string, body: Record<string, unknown> = {}) {
@@ -160,11 +159,6 @@ export default function Signer() {
       const response = await request("decide", { decision: decision.current });
       const r = await response.json();
       setData({...data,recipient:{...data.recipient,status:r.data.status},status:r.data.envelopeStatus??data.status});
-      setDone(
-        r.data.status === "signed"
-          ? "Ditt godkännande är registrerat."
-          : "Du har nekat avtalet.",
-      );
     } catch (e) {
       if (
         (e as { httpStatus?: number }).httpStatus &&
@@ -246,16 +240,16 @@ export default function Signer() {
               {data.message && (
                 <p style={{ whiteSpace: "pre-wrap" }}>{data.message}</p>
               )}
-              {done ? (
+              {data.recipient.status !== "pending" ? (
                 <div role="status">
-                  <h2>{done}</h2>
-                  <p>{data.status === "completed" ? "Slutdokumentet är klart att hämta ovan." : "Vi inväntar övriga mottagare eller framställer slutdokumentet. Sidan uppdateras automatiskt."}</p>
+                  <h2>{data.recipient.status === "signed" ? "Ditt godkännande är registrerat." : "Du har nekat avtalet."}</h2>
+                  {data.recipient.status === "signed" && data.status === "completed" &&
+                    <p>Slutdokumentet är klart att hämta ovan.</p>}
+                  {data.recipient.status === "signed" && data.status === "finalizing" &&
+                    <p>Slutdokumentet framställs.</p>}
+                  {data.recipient.status === "signed" && ["sent", "in_progress"].includes(data.status) &&
+                    <p>Vi inväntar övriga mottagare.</p>}
                 </div>
-              ) : data.recipient.status !== "pending" ? (
-                <p role="status">
-                  Du har redan besvarat avtalet. Status:{" "}
-                  {data.recipient.status === "signed" ? "Godkänt" : "Nekat"}.
-                </p>
               ) : data.waiting ? (
                 <p role="status">
                   Väntar på att en tidigare mottagare ska signera.
