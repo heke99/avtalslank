@@ -11,6 +11,7 @@ import {
   evidencePackage,
   finalPdf,
   retryDelivery,
+  retryAfterSeconds,
   signingInvitation,
   signingWebhook,
   type SigningField,
@@ -167,12 +168,13 @@ export async function processSigningJob(
           : response.status >= 500
             ? "unknown"
             : "permanent";
+      const now = Date.now();
       return finish({
         ...retryDelivery(
           job.attempts,
           outcome,
-          Date.now(),
-          Number(response.headers.get("retry-after") ?? 0),
+          now,
+          retryAfterSeconds(response.headers.get("retry-after"), now),
         ),
         error: `EMAIL_HTTP_${response.status}`,
       });
