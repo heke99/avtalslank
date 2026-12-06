@@ -4110,3 +4110,94 @@ test("contact export stays unavailable after a refresh fails with already loaded
   await page.getByRole("button",{name:"Uppdatera kontakterna efter import"}).click();
   await expect(button).toBeEnabled();
 });
+
+test("activity retries the failed page and deduplicates overlapping history", async ({page}) => {
+  await workspace(page);
+  const started = "2026-11-16T10:00:00Z";
+  const recent = Array.from({length:51}, (_, i) => ({
+    id:"event-"+i, kind:"organization.created", created_at:started,
+  }));
+  const cursors: Array<string|null> = [];
+  let repeated = false;
+  await page.route("**/rest/v1/rpc/al_activity", route => {
+    const {p_before_id} = route.request().postDataJSON();
+    cursors.push(p_before_id);
+    if (!p_before_id) {
+      return repeated ? route.fulfill({status:503,json:{message:"UNAVAILABLE"}}) : route.fulfill({json:recent});
+    }
+    if (cursors.length === 2) return route.fulfill({json:recent});
+    return route.fulfill({json:[recent[49], {id:"older",kind:"envelope.completed",created_at:"2026-11-15T10:00:00Z"}]});
+  });
+  await page.getByRole("button",{name:"Företag & team"}).click();
+  await page.getByRole("tab",{name:"Aktivitetslogg"}).click();
+  const panel = page.getByRole("tabpanel",{name:"Aktivitetslogg"});
+  await panel.getByRole("button",{name:"Visa äldre händelser"}).click();
+  await expect(panel.getByRole("alert")).toContainText("Äldre händelser kunde inte hämtas");
+  await panel.getByRole("button",{name:"Försök hämta äldre händelser igen"}).click();
+  await expect(panel.getByText("51 av 51 inlästa händelser matchar.",{exact:true})).toBeVisible();
+  expect(cursors).toEqual([null,"event-49","event-49"]);
+  await expect(panel.getByText("Företag skapat",{exact:true})).toHaveCount(50);
+  repeated = true;
+  await panel.getByRole("button",{name:"Uppdatera",exact:true}).click();
+  await expect(panel.getByRole("alert")).toContainText("Uppdatera listan före export");
+  await expect(panel.getByRole("button",{name:"Exportera visade händelser"})).toBeDisabled();
+  await expect(panel.getByText("Avtal färdigställt",{exact:true})).toBeVisible();
+});
+
+test("activity distinguishes a malformed initial response from a confirmed empty log", async ({page}) => {
+  await workspace(page);
+  let malformed = true;
+  await page.route("**/rest/v1/rpc/al_activity", route => route.fulfill({json:malformed
+    ? [{id:"event",kind:"organization.created",created_at:"not a date"}] : []}));
+  await page.getByRole("button",{name:"Företag & team"}).click();
+  await page.getByRole("tab",{name:"Aktivitetslogg"}).click();
+  const panel = page.getByRole("tabpanel",{name:"Aktivitetslogg"});
+  await expect(panel.getByRole("alert")).toContainText("Aktivitetsloggen kunde inte uppdateras");
+  await expect(panel.getByText("Det finns inga händelser i aktivitetsloggen.")).toHaveCount(0);
+  malformed = false;
+  await panel.getByRole("button",{name:"Hämta aktivitetsloggen igen"}).click();
+  await expect(panel.getByRole("status")).toHaveText("Det finns inga händelser i aktivitetsloggen.");
+});
+
+test("usage ignores an old month response and keeps confirmed counts after a failed refresh", async ({page}) => {
+  await workspace(page);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let firstStarted = false;
+  let invalid = false;
+  await page.route("**/rest/v1/rpc/al_usage_by_month", async route => {
+    const {p_month} = route.request().postDataJSON();
+    if (p_month === "2026-10") {
+      firstStarted = true;
+      await gate;
+    }
+    return route.fulfill({json:{
+      counts:{envelope_completed: p_month === "2026-10" ? 9 : 7},
+      from:p_month === "2026-10" ? "2026-09-30T22:00:00Z" : "2026-10-31T23:00:00Z",
+      to:p_month === "2026-10" ? "2026-10-31T23:00:00Z" :
+        invalid ? "2026-12-01T23:00:00Z" : "2026-11-30T23:00:00Z",
+      billing_enabled: true, billing_model: "subscription", billing_as_of: "2026-12-03T16:00:00Z",
+    }});
+  });
+  await page.getByRole("button",{name:"Företag & team"}).click();
+  await page.getByRole("tab",{name:"Användning"}).click();
+  const panel = page.getByRole("tabpanel",{name:"Användning"});
+  const month = panel.getByLabel("Månad");
+  const submit = panel.getByRole("button",{name:"Visa användning"});
+  await month.fill("2026-10");
+  await submit.click();
+  await expect.poll(() => firstStarted).toBe(true);
+  await month.fill("2026-11");
+  await submit.click();
+  await expect(panel.getByRole("heading",{name:"Registrerad användning för 2026-11"})).toBeVisible();
+  await expect(panel.getByText("Prismodell: Abonnemang.",{exact:false})).toBeVisible();
+  const old = page.waitForResponse(response => response.url().endsWith("/al_usage_by_month") &&
+    response.request().postDataJSON().p_month === "2026-10");
+  release();
+  await (await old).finished();
+  await expect(panel.getByRole("heading",{name:"Registrerad användning för 2026-10"})).toHaveCount(0);
+  invalid = true;
+  await submit.click();
+  await expect(panel.getByRole("alert")).toContainText("Den senast hämtade rapporten för månaden visas.");
+  await expect(panel).toContainText("Färdiga avtal7");
+});

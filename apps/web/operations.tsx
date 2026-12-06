@@ -3,7 +3,7 @@ import {bounded} from './deadline';
 import {ContactTransfer} from "./ContactTransfer";
 import {TeamInvitations} from "./AccountOperations";
 import {AgreementSupportGrants} from "./AgreementSupport";
-import {activityLabel} from "../../packages/domain/src/activity";
+import {WorkspaceActivity, WorkspaceUsage} from "./WorkspaceReports";
 import React, { useEffect, useRef, useState } from "react";
 import { supabase, rpc, displayError } from "./client";
 import {
@@ -29,25 +29,6 @@ type Contact = {
   archived: boolean;
 };
 type Member = { user_id: string; role: string; active: boolean };
-type Activity = {
-  id: string;
-  kind: string;
-  created_at: string;
-  actor_id: string | null;
-  envelope_id?: string | null;
-  envelope_title?: string | null;
-  metadata: unknown;
-};
-export function downloadJson(name: string, data: unknown) {
-  const url = URL.createObjectURL(
-    new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
-  );
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 async function confirmFieldRemoval(orgId: string, envelopeId: string, key: "recipientId" | "documentId", id: string, name: string) {
   const snapshot = await envelopeApi(orgId, envelopeId, "prepare");
   const fields: Array<{label: string; page: number; recipientId: string; documentId: string}> = snapshot?.envelope?.fields;
@@ -529,18 +510,12 @@ export function WorkspaceOperations({
   onOrganizationSaved: (org: WorkspaceOrganization) => void;
 }) {
   const [tab, setTab] = useState("contacts"),
-    [activitySearch,setActivitySearch]=useState(""),
     [members, setMembers] = useState<Member[]>([]),
-    [events, setEvents] = useState<Activity[]>([]),
-    [summary, setSummary] = useState<any>(null),
-    [activityMore,setActivityMore]=useState(true),
-    [activityLoaded, setActivityLoaded] = useState(false),
     [org, setOrg] = useState<WorkspaceOrganization | null>(null),
     [userId, setUserId] = useState(""),
     [edit, setEdit] = useState<Contact | null>(null),
     [showArchived, setShowArchived] = useState(false),
-    [search, setSearch] = useState(""),
-    [month, setMonth] = useState(() => new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Stockholm",year:"numeric",month:"2-digit"}).format(new Date()));
+    [search, setSearch] = useState("");
   const {
     contacts: visibleContacts, more: moreContacts, error: contactError, loading: contactsLoading, load: loadContacts, retry:retryContacts,
   } = useWorkspaceContacts(orgId, search, showArchived);
@@ -582,8 +557,6 @@ export function WorkspaceOperations({
   }
   useEffect(() => {
     void action(loadAccess);
-    setEvents([]);
-    setSummary(null);
     setEdit(null);
   }, [orgId]);
   const role = members.find((m) => m.user_id === userId && m.active)?.role;
@@ -598,20 +571,6 @@ export function WorkspaceOperations({
       .catch(() => { if (active) setMemberLabels({}); });
     return () => { active = false; };
   }, [admin, orgId, tab]);
-  async function activity(more = false) {
-    const pageSize = 50;
-    const last = more ? events.at(-1) : null;
-    const data = await rpc<Activity[]>("al_activity", {
-      p_org: orgId,
-      p_limit: pageSize + 1,
-      p_before_time: last?.created_at ?? null,
-      p_before_id: last?.id ?? null,
-    });
-    const page = data.slice(0, pageSize);
-    setEvents(more ? [...events, ...page] : page);
-    setActivityMore(data.length > pageSize);
-    setActivityLoaded(true);
-  }
   const tabs = [
     ["contacts", "Kontakter"],
     ["team", "Team"],
@@ -619,14 +578,6 @@ export function WorkspaceOperations({
     ["activity", "Aktivitetslogg"],
     ["usage", "Användning"],
   ];
-  function openTab(id: string) {
-    setTab(id);
-    if (id === "activity" && !activityLoaded && !busy) void action(() => activity());
-  }
-  const visibleEvents = events.filter(event => [
-    activityLabel(event.kind), event.kind, event.envelope_id,
-    event.envelope_title ?? (event.envelope_id ? agreementTitles.get(event.envelope_id) : undefined),
-  ].join(" ").toLocaleLowerCase("sv").includes(activitySearch.trim().toLocaleLowerCase("sv")));
   return (
     <section className="operations">
       <div className="section-heading">
@@ -650,7 +601,7 @@ export function WorkspaceOperations({
             tabIndex={tab === id ? 0 : -1}
             className={tab === id ? "primary" : "secondary"}
             key={id}
-            onClick={() => openTab(id)}
+            onClick={() => setTab(id)}
             onKeyDown={event => {
               const last = tabs.length - 1;
               const nextIndex = event.key === "ArrowLeft" ? (index + last) % tabs.length
@@ -661,7 +612,7 @@ export function WorkspaceOperations({
               if (nextIndex === undefined) return;
               event.preventDefault();
               const nextId = tabs[nextIndex][0];
-              openTab(nextId);
+              setTab(nextId);
               document.getElementById(`workspace-tab-${nextId}`)?.focus();
             }}
           >
@@ -800,7 +751,7 @@ export function WorkspaceOperations({
             </form>
           )}
       </div>
-      {tab !== "contacts" && (
+      {(tab === "team" || tab === "profile") && (
       <div role="tabpanel" id={`workspace-panel-${tab}`} aria-labelledby={`workspace-tab-${tab}`}>
       {tab === "team" && (
         <>
@@ -912,126 +863,10 @@ export function WorkspaceOperations({
         </form>
       )}
       {tab === "profile" && org && role === "owner" && <AgreementSupportGrants key={orgId} organizationId={orgId}/> }
-      {tab === "activity" && (
-        <>
-          <label>Sök i visade händelser<input value={activitySearch} onChange={e=>setActivitySearch(e.target.value)} type="search"/></label>
-          <p className="muted">{visibleEvents.length} av {events.length} inlästa händelser matchar. Läs in äldre händelser för att utöka urvalet.</p>
-          <div className="operation-tools">
-            <button
-              className="secondary"
-              disabled={busy}
-              onClick={() => action(() => activity())}
-            >
-              Uppdatera
-            </button>
-            <button
-              className="secondary"
-              disabled={!visibleEvents.length}
-              onClick={() =>
-                downloadJson("avtalslank-aktivitet.json", {
-                  organizationId: orgId,
-                  exportedAt: new Date().toISOString(),
-                  scope: "Visade händelser, inte hela historiken",
-                  events:visibleEvents,
-                })
-              }
-            >
-              Exportera visade händelser
-            </button>
-          </div>
-          {visibleEvents.map((e) => (
-            <div className="list-row" key={e.id}>
-              <div className="grow">
-                <strong>{activityLabel(e.kind)}</strong>
-                {e.envelope_id && <small>{e.envelope_title ?? agreementTitles.get(e.envelope_id) ?? "Avtal"} · Referens {e.envelope_id}</small>}
-              </div>
-              <time>
-                {new Date(e.created_at).toLocaleString("sv-SE", {
-                  timeZone: "Europe/Stockholm",
-                })}
-              </time>
-            </div>
-          ))}
-          {events.length>0&&visibleEvents.length===0&&<p role="status">Inga visade händelser matchar sökningen.</p>}
-          {events.length > 0 && activityMore && (
-            <button
-              className="secondary"
-              disabled={busy}
-              onClick={() => action(() => activity(true))}
-            >
-              Visa äldre händelser
-            </button>
-          )}
-          <p className="muted">
-            Historiken visar systemhändelser. Den är inte ett signeringsbevis.
-          </p>
-        </>
-      )}
-      {tab === "usage" && (
-        <>
-          <form
-            className="operation-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              action(async () => {
-                setSummary(null);
-                const data=await rpc("al_usage_by_month",{p_org:orgId,p_month:month});
-                setSummary({month,data});
-              });
-            }}
-          >
-            <label>
-              Månad
-              <input
-                type="month"
-                value={month}
-                disabled={busy} onChange={(e) => {setMonth(e.target.value);setSummary(null);}}
-                required
-              />
-            </label>
-            <button className="secondary" disabled={busy}>
-              Visa användning
-            </button>
-          </form>
-          {summary && (
-            <div className="operation-form">
-              <h3>Registrerad användning för {summary.month}</h3>
-              {[
-                ["envelope_completed", "Färdiga avtal"],
-                ["document_completed", "Färdiga dokument"],
-                ["recipient_signed", "Genomförda underskrifter"],
-              ].map(([k, l]) => (
-                <div className="list-row" key={k}>
-                  <span className="grow">{l}</span>
-                  <strong>{summary.data.counts[k] ?? 0}</strong>
-                </div>
-              ))}
-              <p className="muted">
-                Antalen är inte en faktura. Abonnemang, dokumentpris och
-                eventuell kombination kan läggas till senare.
-              </p>
-            </div>
-          )}
-          {summary?.data.billing_as_of && (
-            <section className="operation-form" aria-label="Aktuell betalstatus">
-              <h3>Aktuell betalstatus</h3>
-              <p>Kontrollerad {new Date(summary.data.billing_as_of).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" })} (svensk tid)</p>
-              <p>
-                Betalning:{" "}
-                {summary.data.billing_enabled ? "Aktiverad" : "Inte aktiverad"}.
-                Prismodell:{" "}
-                {summary.data.billing_model === "unconfigured"
-                  ? "Inte bestämd"
-                  : summary.data.billing_model}
-                .
-              </p>
-            </section>
-          )}
-
-        </>
-      )}
       </div>
       )}
+      <WorkspaceActivity orgId={orgId} visible={tab === "activity"} agreementTitles={agreementTitles}/>
+      <WorkspaceUsage orgId={orgId} visible={tab === "usage"}/>
     </section>
   );
 }
