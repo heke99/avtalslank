@@ -430,6 +430,7 @@ test("public recipient: document review and explicit approval, no account requir
     hash = createHash("sha256").update(bytes).digest("hex");
   let approved = false;
   let documentAttempts = 0;
+  let downloadAttempts = 0;
   let finalized = false;
   let waiting = true;
   const recipient = "11111111-1111-4111-8111-111111111111",
@@ -455,6 +456,10 @@ test("public recipient: document review and explicit approval, no account requir
           headers: { ...headers, "content-type": "application/pdf" },
           body: Buffer.from(bytes),
         });
+      if (path.endsWith("/final")) {
+        if (++downloadAttempts === 1) return route.fulfill({ status: 503, headers, json: { error: { code: "REQUEST_FAILED" } } });
+        return route.fulfill({ status: 200, headers: { ...headers, "content-type": "application/pdf" }, body: Buffer.from(bytes) });
+      }
       if (path.endsWith("/decide")) {
         expect(body.decision.identity).toEqual({name:"Anna Andersson",personalNumber:"199001010017"});
         expect(body.decision.consent).toBe(true);
@@ -537,6 +542,13 @@ test("public recipient: document review and explicit approval, no account requir
   await expect(page.getByRole("heading",{name:"Avtalet är färdigt",exact:true})).toBeVisible();
   await expect(page.getByRole("button",{name:"Hämta bevisarkiv",exact:true})).toBeEnabled();
   await expect(page.getByRole("button",{name:"Hämta signerat kundavtal.pdf",exact:true})).toBeEnabled();
+  const finalDownload = page.getByRole("button", { name: "Hämta signerat kundavtal.pdf", exact: true });
+  await finalDownload.click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  const download = page.waitForEvent("download");
+  await finalDownload.click();
+  await download;
+  await expect(page.getByRole("alert")).toHaveCount(0);
   await page.screenshot({
     path: ".verification/recipient-approved.png",
     fullPage: true,
