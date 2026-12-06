@@ -184,6 +184,7 @@ function App() {
     [busy, setBusy] = useState(false),
     [modal, setModal] = useState<"org" | null>(null),
     [creating, setCreating] = useState(false),
+    [newAgreementTitle, setNewAgreementTitle] = useState(""),
     [selected, setSelected] = useState<Envelope | null>(null),
     [statusFilter,setStatusFilter]=useState(""),
     [dateFrom,setDateFrom]=useState(""),[dateTo,setDateTo]=useState(""),[agreementSort,setAgreementSort]=useState<"latest"|"oldest"|"title">("latest"),
@@ -194,6 +195,15 @@ function App() {
   const [templateError, setTemplateError] = useState("");
   const agreementsLoading = !!orgId && agreementLoad?.orgId !== orgId;
   const agreementError = agreementLoad?.orgId === orgId ? agreementLoad.error : "";
+  const [workspacePicker, setWorkspacePicker] = useState(false);
+  const returnAgreement = useRef<string | null>(null);
+  useEffect(() => {
+    if (selected || !returnAgreement.current) return;
+    const id = returnAgreement.current;
+    returnAgreement.current = null;
+    const trigger = document.querySelector<HTMLElement>(`[data-return-agreement="${CSS.escape(id)}"]`);
+    (trigger ?? document.getElementById("agreement-list-heading"))?.focus();
+  }, [selected]);
   const mobileMenuButton = useRef<HTMLButtonElement>(null);
   const signedOpenRequest = useRef(0);
   const invalidDateRange = view === "agreements" && !!dateFrom && !!dateTo && dateFrom > dateTo;
@@ -310,6 +320,7 @@ function App() {
     setSelected(null);
     setCreating(false);
     resetAgreementFilters();
+    setNewAgreementTitle("");
     setAgreementLoad(undefined);
     setTemplateError("");
     setCapabilities(defaults);
@@ -382,7 +393,8 @@ function App() {
       onComplete={async id=>{if(await loadOrgs())setOrgId(id);}}><div className="shell">
       <aside id="workspace-sidebar" className={`sidebar ${mobileMenu ? "open" : ""}`}>
         <Brand /><PlatformAdminLink/>
-        <button className="organization" onClick={() => setModal("org")}>
+        <button className="organization" aria-label="Välj arbetsyta" aria-expanded={workspacePicker}
+          aria-controls="workspace-picker" onClick={() => setWorkspacePicker(open => !open)}>
           <span className="org-avatar">{org?.name?.slice(0, 1) ?? "+"}</span>
           <span>
             <strong>{org?.name ?? "Ditt företag"}</strong>
@@ -390,18 +402,23 @@ function App() {
           </span>
           <ChevronDown size={16} />
         </button>
-        {orgs.length > 1 && (
-          <select
-            aria-label="Aktivt företag"
-            value={orgId}
-            onChange={(e) => {if(draftDirty&&!confirm("Du har osparade ändringar. Vill du byta företag?"))return;setDraftDirty(false);setOrgId(e.target.value);}}
-          >
-            {orgs.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.name}
-              </option>
-            ))}
-          </select>
+        {workspacePicker && (
+          <div id="workspace-picker" className="workspace-picker">
+            {orgs.length > 0 && (
+              <select aria-label="Aktivt företag" value={orgId} onChange={event => {
+                if (draftDirty && !confirm("Du har osparade ändringar. Vill du byta företag?")) return;
+                setDraftDirty(false);
+                setOrgId(event.target.value);
+                setWorkspacePicker(false);
+              }}>
+                {orgs.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+            )}
+            <button type="button" className="secondary" onClick={() => {
+              setWorkspacePicker(false);
+              setModal("org");
+            }}>Skapa företag</button>
+          </div>
         )}
         <nav>
           {nav.map(([id, label, Icon]) => (
@@ -519,13 +536,14 @@ function App() {
                   if (scope.current !== requestedScope) return;
                   setEnvelopes(current => [envelope, ...current.filter(item => item.id !== envelope.id)]);
                   setView("agreements");
+                  setNewAgreementTitle("");
                   setSelected(envelope);
                   setCreating(false);
                 });
               }}>
                 <label>
                   Avtalets namn
-                  <input name="title" placeholder="Till exempel samarbetsavtal" required minLength={2} maxLength={160} autoFocus />
+                  <input name="title" value={newAgreementTitle} onChange={event => setNewAgreementTitle(event.target.value)} placeholder="Till exempel samarbetsavtal" required minLength={2} maxLength={160} autoFocus />
                 </label>
                 <button className="primary" type="submit" disabled={busy}>
                   {busy ? "Skapar…" : "Skapa avtal"} <ArrowRight size={17} />
@@ -542,8 +560,10 @@ function App() {
               busy={busy}
               action={action}
               onDirty={setDraftDirty}
+              backLabel={view === "overview" ? "Tillbaka till översikt" : "Tillbaka till avtal"}
               back={() => {
                 if(draftDirty&&!confirm('Du har osparade ändringar. Vill du lämna utkastet?'))return;
+                returnAgreement.current = selected.id;
                 setDraftDirty(false);setSelected(null);
                 reload().catch(notify);
               }}
@@ -650,7 +670,7 @@ function App() {
                 <section className="panel agreements-panel">
                   <div className="panel-header">
                     <div>
-                      <h2>
+                      <h2 id="agreement-list-heading" tabIndex={-1}>
                         {view === "overview"
                           ? "Senaste avtal"
                           : "Avtalsöversikt"}
@@ -744,6 +764,7 @@ function App() {
                                 <td>
                                   <button
                                     className="icon"
+                                    data-return-agreement={e.id}
                                     aria-label={`Öppna ${e.title}`}
                                     onClick={() => setSelected(e)}
                                   >
@@ -803,7 +824,7 @@ function App() {
                   orgId={orgId}
                   action={action}
                   busy={busy}
-                  reload={reload}
+                  onOrganizationSaved={saved => setOrgs(current => current.map(item => item.id === saved.id ? { ...item, ...saved } : item))}
                 />
               )}
               {view === "workspace" && org.kind === "personal" && <section className="panel detail-panel"><h2>Din privata arbetsyta</h2><p>Här samlas dina egna avtal. Undertecknare bjuds in till respektive avtal, inte som medlemmar i arbetsytan.</p><AccountRegistrationSummary/>{orgId&&<MyCommercial orgId={orgId}/>}</section>}
@@ -1058,9 +1079,17 @@ function Auth() {
   }
   const confirmationHeading=useRef<HTMLHeadingElement>(null);
   useEffect(()=>{if(confirmationEmail){window.scrollTo({top:0,behavior:'instant'});confirmationHeading.current?.focus();}},[confirmationEmail]);
-  if(confirmationEmail)return <main className="auth-layout"><section className="auth-main"><Brand/><div className="auth-form"><h1 ref={confirmationHeading} tabIndex={-1}>Bekräftelsemejl skickat</h1><p role="status">Vi har skickat ett bekräftelsemejl till <strong>{confirmationEmail}</strong>. Öppna mejlet och klicka på länken för att bekräfta ditt konto.</p><p>Kontrollera även skräpposten om mejlet inte finns i inkorgen. Det kan ta några minuter innan det kommer fram.</p><a className="primary full" href="/login">Till inloggningen</a><button className="text-button" onClick={()=>{setConfirmationEmail('');setSuccess('');}}>Ändra e-postadress</button><p>Behöver du hjälp? <a href="/hjalp">Kontakta oss</a>.</p></div></section></main>;
-  return (
-    <main className="auth-layout">
+  const emailInput = useRef<HTMLInputElement>(null);
+  const editingEmail = useRef(false);
+  useEffect(() => {
+    if (!confirmationEmail && editingEmail.current) {
+      editingEmail.current = false;
+      emailInput.current?.focus();
+    }
+  }, [confirmationEmail]);
+  return (<>
+    {confirmationEmail && <main className="auth-layout"><section className="auth-main"><Brand/><div className="auth-form"><h1 ref={confirmationHeading} tabIndex={-1}>Bekräftelsemejl skickat</h1><p role="status">Vi har skickat ett bekräftelsemejl till <strong>{confirmationEmail}</strong>. Öppna mejlet och klicka på länken för att bekräfta ditt konto.</p><p>Kontrollera även skräpposten om mejlet inte finns i inkorgen. Det kan ta några minuter innan det kommer fram.</p><a className="primary full" href="/login">Till inloggningen</a><button className="text-button" onClick={()=>{editingEmail.current = true;setConfirmationEmail('');setSuccess('');}}>Ändra e-postadress</button><p>Behöver du hjälp? <a href="/hjalp">Kontakta oss</a>.</p></div></section></main>}
+    <main className="auth-layout" style={confirmationEmail ? { display: "none" } : undefined}>
       <div className="auth-main">
         <Brand />
         <div className="auth-form">
@@ -1099,7 +1128,8 @@ function Auth() {
               setBusy(true);
               setSuccess("");
               setNotice("");
-              const f = new FormData(e.currentTarget);
+              const form = e.currentTarget;
+              const f = new FormData(form);
               try {
                 const email = String(f.get("email"));
                 const password = String(f.get("password"));
@@ -1119,7 +1149,12 @@ function Auth() {
                           redirectTo: location.origin + "/reset-password",
                         });
                 if (result.error) throw result.error;
-                if(mode==="register" && !("session" in result.data && result.data.session))setConfirmationEmail(email);
+                if (mode === "register" && !("session" in result.data && result.data.session)) {
+                  const input = form.elements.namedItem("password");
+                  if (input instanceof HTMLInputElement) input.value = "";
+                  setShowPassword(false);
+                  setConfirmationEmail(email);
+                }
                 if (mode !== "login")
                   setSuccess(
                     mode === "register"
@@ -1139,6 +1174,7 @@ function Auth() {
               <div className="input-icon">
                 <Mail size={17} />
                 <input
+                  ref={emailInput}
                   name="email"
                   type="email"
                   placeholder="din@epost.se"
@@ -1181,7 +1217,7 @@ function Auth() {
             {mode==="register"&&<>
               {accountKind === "company" && <><label>Önskat upplägg<select value={plan} onChange={e=>setPlan(e.target.value)} aria-label="Önskat upplägg"><option value="">Jag väljer senare</option>{plans.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
               <p className="auth-plan">Planvalet är ett önskemål. Inget betalt abonnemang, ingen bindningstid och ingen debitering startar vid registrering.</p></>}
-              <div className="auth-legal"><label><input name="terms" type="checkbox" required/><span>{accountKind === "company" ? "Jag företräder företaget och accepterar" : "Jag accepterar"} <a href={"/villkor?version="+legalVersion} target="_blank" rel="noopener">allmänna villkor för kontot</a> (version {legalVersion}).</span></label><p>Så använder vi dina uppgifter: <a href="/integritet" target="_blank" rel="noopener">integritetspolicy</a>. Detta är information, inte ett samtycke till marknadsföring.</p></div>
+              <div className="auth-legal"><label><input key={accountKind + legalVersion} name="terms" type="checkbox" required/><span>{accountKind === "company" ? "Jag företräder företaget och accepterar" : "Jag accepterar"} <a href={"/villkor?version="+legalVersion} target="_blank" rel="noopener">allmänna villkor för kontot</a> (version {legalVersion}).</span></label><p>Så använder vi dina uppgifter: <a href="/integritet" target="_blank" rel="noopener">integritetspolicy</a>. Detta är information, inte ett samtycke till marknadsföring.</p></div>
             </>}
             <button className="primary full auth-submit" type="submit" disabled={busy || !configured}>
               {busy
@@ -1219,7 +1255,7 @@ function Auth() {
         </footer>
       </div>
     </main>
-  );
+  </>);
 }
 function EnvelopeDetail({
   envelope: e,
@@ -1228,6 +1264,7 @@ function EnvelopeDetail({
   busy,
   action,
   back,
+  backLabel,
   onSaved,onDirty,
 }: {
   onDirty:(dirty:boolean)=>void;
@@ -1237,6 +1274,7 @@ function EnvelopeDetail({
   busy: boolean;
   action: (fn: () => Promise<void>) => Promise<void>;
   back: () => void;
+  backLabel: string;
   onSaved: (v: Envelope) => void;
 }) {
   const [step, setStep] = useState(0),
@@ -1349,7 +1387,7 @@ function EnvelopeDetail({
     <>
       <button className="back-button" onClick={back}>
         <ChevronLeft size={16} />
-        Tillbaka till avtal
+        {backLabel}
       </button>
       <div className="page-heading">
         <div>
