@@ -108,3 +108,17 @@ Lokal verifiering: 123 tester, typkontroller och produktionsbygge. Det riktade C
 ### Första omgången på PR #6
 
 15 fynd rättade och lokalt provade: UI-13, UI-14, UI-15, UI-16, UI-17, UI-36, UI-79, UI-80, UI-81, UI-82, UI-83, UI-84, UI-85, UI-86 och UI-88. Fyra Chromium-prov täcker mottagarflödet, inklusive elva dokument vid 390 px, tangentbordsfokus, inläsning A → B → A, misslyckad och återupptagen nedladdning, status i en andra flik och osäkert nekande. `npm run verify` gav 123 godkända prov och godkänt produktionsbygge. GitHub CI och driftstatus redovisas separat. Övriga fynd står kvar för avstämning.
+
+### Andra omgången på PR #6
+
+| Fynd | Rättning och lokal evidens |
+| --- | --- |
+| 3DEC-20 | Signerade PDF-filer har dokumentbaserade, unika filnamn. Tester för namngivning och nedladdningsmetadata samt mottagarens nedladdning i Chromium. |
+| UI-09, UI-56 | Mitt konto öppnar kontoinställningar med separat utloggning. Felmeddelanden hör till det aktuella autentiseringsformuläret. Chromium verifierar navigation, utloggning och lösenordsåterställning med simulerade Auth-svar. |
+| UI-11, UI-57, UI-58 | Signeradsökningen namnger öppnaknappar och visar vilken sökning som gav resultatet. Ett fördröjt avtalsanrop tar inte över en ny vy. Chromium provar paginering med redigerat sökfält, olika knappnamn och flikbyte under anrop. |
+| UI-18, UI-19 | Privat checklista utelämnar kollegor. Första utkastet kan påbörjas direkt med fokus i titelns inmatningsfält. Chromium provar båda i en privat arbetsyta. |
+| UI-20, UI-63, UI-64 | Visa alla och byte av arbetsyta återställer avtalsfiltren. Ett ogiltigt datumintervall visar en förklaring utan tomt sökresultat, och export är avstängd. Chromium verifierar alla tre vägarna. |
+| UI-21, UI-62 | Uppdateringsdatum visas även vid 390 px och räknas i svensk tid, precis som datumfiltret. Chromium provar en uppdatering som infaller på olika kalenderdagar i UTC och svensk tid. |
+| UI-52, UI-65 | Mobilmenyn visar öppet tillstånd, stängs med Escape och lämnar tillbaka fokus. Översikten räknar också avtal där slutdokument framställs. Chromium provar tangentbord och räknare. |
+
+Den här omgången omfattar 15 register-ID:n. Lokal verifiering körs med `npm run verify` och Chromium med simulerade svar. Produktionsstatus och externa leverantörsprov redovisas separat.
