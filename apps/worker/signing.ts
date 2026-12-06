@@ -1,3 +1,4 @@
+import { signedDocumentName } from "../../packages/signing/src/download-name.ts";
 import { appendApprovalReceipt } from "../../packages/signing/src/receipt.ts";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { PDFDocument, StandardFonts } from "pdf-lib";
@@ -216,18 +217,19 @@ export async function processSigningJob(
     for (const d of decisions) Object.assign(values, d.decision.values);
     const files: Array<{ path: string; bytes: Uint8Array; mediaType: string }> =
         [],
-      result: Array<{ documentId: string; path: string; sha256: string }> = [];
+      result: Array<{ documentId: string; path: string; sha256: string; filename?: string }> = [];
     const store = async (
       documentId: string,
       bytes: Uint8Array,
       mediaType: string,
+      filename?: string,
     ) => {
       const path = `${job.organization_id}/${job.envelope_id}/${job.lease_token}/${documentId}.${documentId === "evidence" ? "zip" : "pdf"}`;
       const upload = await db.storage
         .from("al-final-documents")
         .upload(path, bytes, { contentType: mediaType, upsert: false });
       if (upload.error) throw upload.error;
-      result.push({ documentId, path, sha256: await sha256Hex(bytes) });
+      result.push({ documentId, path, sha256: await sha256Hex(bytes), ...(filename ? { filename } : {}) });
     };
     for (const document of snapshot.documents) {
       const original = await db.storage
@@ -243,7 +245,7 @@ export async function processSigningJob(
         document.id,
       );
       const finalBytes = await appendApprovalReceipt(rendered.bytes,{envelopeId:job.envelope_id,documentId:document.id,originalHash:document.sha256,snapshotHash,recipients:snapshot.recipients,decisions});
-      await store(document.id, finalBytes, "application/pdf");
+      await store(document.id, finalBytes, "application/pdf", signedDocumentName(document.id, snapshot.documents));
       files.push(
         {
           path: `original/${document.id}.pdf`,
