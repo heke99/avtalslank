@@ -109,10 +109,12 @@ export default function Signer() {
     [preview],
   );
   useEffect(()=>{
-    if(!data || data.recipient.status!=="signed" || !["sent","in_progress","finalizing"].includes(data.status))return;
+    const awaitingTurn = data?.recipient.status === "pending" && data.waiting;
+    const awaitingCompletion = data?.recipient.status === "signed" && ["sent", "in_progress", "finalizing"].includes(data.status);
+    if (!awaitingTurn && !awaitingCompletion) return;
     let active=true,inFlight=false;const timer=setInterval(()=>{if(inFlight)return;inFlight=true;request("view").then(r=>r.json()).then(r=>{if(active){setData(r.data);setError('');}}).catch(e=>{if(active)showError(e);}).finally(()=>{inFlight=false;});},5000);
     return ()=>{active=false;clearInterval(timer);};
-  },[data?.status,data?.recipient.status]);
+  },[data?.status,data?.recipient.status,data?.waiting]);
   async function openDocument(doc: SignerData["documents"][number]) {
     setOpeningDocument(doc.id);
     setDocumentError(null);
