@@ -1841,3 +1841,10 @@ input,select,textarea{border-radius:4px!important;color:#202a35;border-color:#cb
 .workspace-picker { display: grid; gap: 8px; margin: 0 0 12px; }
 
 .placed-field.invalid-field { outline: 2px solid #ab2c26; }
+
+.template-form-controls {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}

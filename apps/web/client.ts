@@ -77,6 +77,7 @@ export const friendlyError = (message: string) =>
     NETWORK_ERROR: "Anslutningen avbröts. Kontrollera nätverket och försök igen.",
     REQUEST_TIMEOUT: "Begäran tog för lång tid. Kontrollera resultatet innan du försöker igen.",
     REQUEST_CANCELLED: "Begäran avbröts.",
+    TEMPLATE_NAME_REQUIRED: "Ange ett namn med minst två tecken.",
     INVALID_RESPONSE: "Tjänsten gav ett oväntat svar. Försök läsa in uppgifterna igen.",
     DOCUMENT_TOO_LARGE: "PDF-filen får vara högst 10 MB.",
     INVALID_PDF: "Filen kunde inte läsas som PDF. Välj en giltig PDF-fil.",
