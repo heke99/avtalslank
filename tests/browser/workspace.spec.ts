@@ -122,7 +122,7 @@ async function workspace(page: Page, initialEnvelopes:Array<Record<string,unknow
       value = ["bankid", "freja", "email_approval", "drawn_signature"].map(
         (method) => ({
           method,
-          enabled: false,
+          enabled: method === "email_approval",
           reason: "Verifiering återstår.",
         }),
       );
@@ -151,7 +151,7 @@ async function workspace(page: Page, initialEnvelopes:Array<Record<string,unknow
         status: "pending",
       };
       recipients.push(value as Record<string, unknown>);
-    } else if (path.endsWith("/al_edit_recipient")) {
+    } else if (path.endsWith("/al_edit_recipient_checked")) {
       const b = req.postDataJSON();
       const r = recipients.find((r) => r.id === b.p_id)!;
       Object.assign(r, {
@@ -229,7 +229,7 @@ test("review saves a typed recipient and skips confirmation for free signing", a
  await expect(page.getByLabel('Jag godkänner priset för detta utskick')).toHaveCount(0);
 });
 
-test("desktop workspace: draft, Freja selection, readiness block, fields, billing remains unconfigured", async ({
+test("desktop workspace: draft, unavailable Freja, readiness block, fields, billing remains unconfigured", async ({
   page,
 }) => {
   await workspace(page);
@@ -244,17 +244,15 @@ test("desktop workspace: draft, Freja selection, readiness block, fields, billin
   await page
     .getByLabel("E-post", { exact: true })
     .fill("mottagare@example.invalid");
-  await page
-    .getByLabel("Signeringsmetod", { exact: true })
-    .selectOption("freja");
+  await expect(page.locator('option[value="freja"]')).toBeDisabled();
   await page.getByRole("button", { name: "Lägg till mottagare" }).click();
-  await expect(page.locator(".method-label")).toHaveText("Freja eID");
+  await expect(page.locator(".method-label")).toHaveText("Godkännande via e-post");
   await page.getByRole("button", { name: /Granska & skicka/ }).click();
   await expect(
     page.getByRole("button", { name: "Skicka för signering" }),
   ).toBeDisabled();
   await expect(
-    page.getByText("Freja eID är inte tillgängligt för ditt företag."),
+    page.getByText("Lägg till minst en PDF."),
   ).toBeVisible();
   await page.getByRole("button", { name: "Mallar", exact: true }).click();
   await page.getByRole("button", { name: "Ny fältmall" }).click();
@@ -397,9 +395,9 @@ test("recipient editing, ordering, removal and draft copying refresh the editor"
   await expect(first.locator(".recipient-number")).toHaveText("1");
   await first.getByRole("button", { name: "Redigera", exact: true }).click();
   await first.getByLabel("Namn", { exact: true }).fill("Redigerad Person");
-  await first
-    .getByLabel("Signeringsmetod", { exact: true })
-    .selectOption("freja");
+  await expect(first.locator('option[value="freja"]')).toBeDisabled();
+  await page.getByRole("button", { name: "Gå till granskning" }).click();
+  await expect(page.getByRole("alert")).toContainText("Spara eller stäng");
   await first.getByRole("button", { name: "Spara mottagare" }).click();
   await expect(
     page.getByText("Redigerad Person", { exact: true }),
@@ -2576,4 +2574,22 @@ test("failed recipient PDF rendering leaves a verified file available for downlo
   await page.getByRole("link", { name: "Hämta Bilagan.pdf" }).click();
   expect((await download).suggestedFilename()).toBe("Bilagan.pdf");
   await expect(page.getByText("Hämtat för läsning", { exact: true })).toBeVisible();
+});
+
+test("adding a recipient appends after existing gapped positions", async ({ page }) => {
+  const draft = { id: editorEnvelopeId, organization_id: org, title: "Mottagarordning", status: "draft", generation: 1, updated_at: "2026-12-03T10:00:00Z" };
+  const existing = [2, 3].map(position => ({
+    id: String(position), envelope_id: editorEnvelopeId, name: "Person " + position,
+    email: position + "@example.invalid", method: "email_approval", position, status: "pending",
+  }));
+  await workspace(page, [draft], existing);
+  await page.getByRole("button", { name: "Öppna Mottagarordning" }).click();
+  await page.getByRole("button", { name: "Till mottagare" }).click();
+  await expect(page.getByRole("button", { name: "Flytta upp Person 2" })).toBeDisabled();
+  await page.getByLabel("Namn", { exact: true }).fill("Person 4");
+  await page.getByLabel("E-post", { exact: true }).fill("4@example.invalid");
+  const saved = page.waitForRequest(request => request.url().endsWith("/rpc/al_add_recipient"));
+  await page.getByRole("button", { name: "Lägg till mottagare" }).click();
+  expect((await saved).postDataJSON().p_position).toBe(4);
+  await expect(page.getByText("Person 4", { exact: true })).toBeVisible();
 });
