@@ -121,7 +121,7 @@ test('private signup collects identity, excludes company details and carries no 
 test('email confirmation keeps token out of request URLs and waits for explicit confirmation',async({page})=>{
  let verification:any=null;const token='a'.repeat(64);const urls:string[]=[];page.on('request',r=>urls.push(r.url()));
  await page.route(auth+'/auth/v1/verify',route=>{verification=route.request().postDataJSON();return route.fulfill({status:403,json:{msg:'Token has expired or is invalid',error_code:'otp_expired'}});});
- await page.goto('/auth/confirm#token_hash='+token+'&type=email');await expect(page.getByRole('heading',{name:'Bekräfta din e-postadress'})).toBeVisible();await expect(page).toHaveURL(/\/auth\/confirm$/);expect(verification).toBeNull();expect(urls.every(u=>!u.includes(token))).toBe(true);await page.getByRole('button',{name:'Bekräfta e-postadress',exact:true}).click();await expect(page.getByRole('alert')).toBeVisible();expect(verification).toMatchObject({token_hash:token,type:'email'});
+ await page.goto('/auth/confirm#token_hash='+token+'&type=email');await expect(page.getByRole('heading',{name:'Bekräfta din e-postadress'})).toBeVisible();await expect(page).toHaveURL(/\/auth\/confirm$/);await page.reload();expect(verification).toBeNull();expect(urls.every(u=>!u.includes(token))).toBe(true);await page.getByRole('button',{name:'Bekräfta e-postadress',exact:true}).click();await expect(page.getByRole('alert')).toBeVisible();expect(verification).toMatchObject({token_hash:token,type:'email'});
 });
 test('invalid confirmation does not call Auth or offer confirmation',async({page})=>{await page.goto('/auth/confirm#token_hash=bad&type=admin');await expect(page.getByText(/Länken saknas eller är ogiltig/)).toBeVisible();await expect(page.getByRole('button',{name:'Bekräfta e-postadress',exact:true})).toHaveCount(0);});
 
@@ -271,4 +271,51 @@ test("login resends signup confirmation after reload without another registratio
   await expect(page.getByRole("status")).toContainText("Om adressen väntar på bekräftelse");
   expect(resends).toBe(1);
   expect(registrations).toBe(0);
+});
+
+test("email confirmation returns to a pending team invitation", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("al.join", JSON.stringify({
+    token: "c".repeat(64), until: Date.now() + 60000,
+  })));
+  await page.route(auth + "/auth/v1/verify", route => route.fulfill({
+    json: { user: { id: "11111111-1111-4111-8111-111111111111", email: "invitee@example.invalid" } },
+  }));
+  await page.goto("/auth/confirm#token_hash=" + "a".repeat(64) + "&type=email");
+  await page.getByRole("button", { name: "Bekräfta e-postadress", exact: true }).click();
+  await expect(page).toHaveURL(/\/join\/$/);
+  await expect(page.getByRole("heading", { name: "Inbjudan till Avtalslänk" })).toBeVisible();
+});
+
+test("password reset is offered only after verifying a recovery link", async ({ page }) => {
+  const sub = "11111111-1111-4111-8111-111111111111";
+  const user = { id: sub, email: "reset@example.invalid", aud: "authenticated", created_at: "2026-01-01T00:00:00Z",
+    app_metadata: { provider: "email" }, user_metadata: {} };
+  const makeSession = (id: string) => ({
+    access_token: `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ sub, session_id: id, exp: Math.floor(Date.now()/1000)+3600 })).toString("base64url")}.test`,
+    refresh_token: "synthetic-refresh-" + id, expires_at: Math.floor(Date.now()/1000)+3600, expires_in: 3600,
+    token_type: "bearer", user,
+  });
+  const sessionKey = "sb-ykddnagtuacflilbchwx-auth-token";
+  const ordinary = makeSession("ordinary");
+  const recovery = makeSession("recovery");
+  await page.addInitScript(({ sessionKey, ordinary }) => {
+    if (!localStorage.getItem(sessionKey)) localStorage.setItem(sessionKey, JSON.stringify(ordinary));
+  }, { sessionKey, ordinary });
+  await page.route(auth + "/auth/v1/verify", route => route.fulfill({ json: recovery }));
+  await page.route(auth + "/auth/v1/user", route => route.fulfill({ json: user }));
+  await page.goto("/reset-password");
+  await expect(page.getByLabel("Nytt lösenord", { exact: true })).toHaveCount(0);
+  await page.goto("/auth/confirm#token_hash=" + "b".repeat(64) + "&type=recovery");
+  await page.getByRole("button", { name: "Fortsätt till nytt lösenord" }).click();
+  await expect(page.getByLabel("Nytt lösenord", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel("Nytt lösenord", { exact: true })).toBeVisible();
+});
+
+test("price page omits an empty package table", async ({ page }) => {
+  await page.route(auth + "/rest/v1/rpc/al_public_document_price", route => route.fulfill({ json: null }));
+  await page.route(auth + "/rest/v1/rpc/al_public_prices", route => route.fulfill({ json: [] }));
+  await page.goto("/abonnemang");
+  await expect(page.getByText("Kontakta oss för en offert.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Fast pris", exact: true })).toHaveCount(0);
 });

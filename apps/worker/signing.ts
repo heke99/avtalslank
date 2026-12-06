@@ -8,7 +8,6 @@ import { isIP } from "node:net";
 import { sha256Hex } from "../../packages/crypto/src/hash.ts";
 import { deliveryToken, validSigningSecret } from "../../packages/signing/src/links.ts";
 import {
-  evidencePackage,
   finalPdf,
   retryDelivery,
   retryAfterSeconds,
@@ -16,7 +15,7 @@ import {
   signingWebhook,
   type SigningField,
 } from "../../packages/signing/src/index.ts";
-import { createEvidenceZip, verifyEvidenceZip } from "../../packages/evidence/src/zip.ts";
+import { createEvidenceSpool } from "./evidence-spool.ts";
 import { assertSafeWebhookUrl } from "../../packages/webhooks/src/index.ts";
 export type SigningConfig = {
   secret: string;
@@ -239,111 +238,85 @@ export async function processSigningJob(
   if (job.kind === "finalize") {
     const values: Record<string, string> = {};
     for (const d of decisions) Object.assign(values, d.decision.values);
-    const files: Array<{ path: string; bytes: Uint8Array; mediaType: string }> =
-        [],
-      result: Array<{ documentId: string; path: string; sha256: string; filename?: string }> = [];
-    const store = async (
-      documentId: string,
-      bytes: Uint8Array,
-      mediaType: string,
-      filename?: string,
-    ) => {
-      const path = `${job.organization_id}/${job.envelope_id}/${job.lease_token}/${documentId}.${documentId === "evidence" ? "zip" : "pdf"}`;
-      const upload = await db.storage
-        .from("al-final-documents")
-        .upload(path, bytes, { contentType: mediaType, upsert: false });
-      if (upload.error) throw upload.error;
-      result.push({ documentId, path, sha256: await sha256Hex(bytes), ...(filename ? { filename } : {}) });
-    };
-    for (const document of snapshot.documents) {
-      const original = await db.storage
-        .from("al-documents")
-        .download(document.storage_path);
-      if (original.error) throw original.error;
-      const bytes = new Uint8Array(await original.data.arrayBuffer());
-      const rendered = await finalPdf(
-        bytes,
-        document.sha256,
-        snapshot.envelope.fields as SigningField[],
-        values,
-        document.id,
-      );
-      const finalBytes = await appendApprovalReceipt(rendered.bytes,{envelopeId:job.envelope_id,documentId:document.id,originalHash:document.sha256,snapshotHash,recipients:snapshot.recipients,decisions});
-      await store(document.id, finalBytes, "application/pdf", signedDocumentName(document.id, snapshot.documents));
-      files.push(
-        {
-          path: `original/${document.id}.pdf`,
+    const spool = await createEvidenceSpool();
+    try {
+      const result: Array<{ documentId: string; path: string; sha256: string; filename?: string }> = [];
+      const store = async (
+        documentId: string,
+        bytes: Uint8Array | Blob,
+        mediaType: string,
+        sha256: string,
+        filename?: string,
+      ) => {
+        const path = `${job.organization_id}/${job.envelope_id}/${job.lease_token}/${documentId}.${documentId === "evidence" ? "zip" : "pdf"}`;
+        const upload = await db.storage
+          .from("al-final-documents")
+          .upload(path, bytes, { contentType: mediaType, upsert: false });
+        if (upload.error) throw upload.error;
+        result.push({ documentId, path, sha256, ...(filename ? { filename } : {}) });
+      };
+      for (const document of snapshot.documents) {
+        const original = await db.storage
+          .from("al-documents")
+          .download(document.storage_path);
+        if (original.error) throw original.error;
+        const bytes = new Uint8Array(await original.data.arrayBuffer());
+        const rendered = await finalPdf(
           bytes,
-          mediaType: "application/pdf",
-        },
-        {
-          path: `final/${document.id}.pdf`,
-          bytes: finalBytes,
-          mediaType: "application/pdf",
-        },
-      );
-    }
-    files.push({
-      path: "decisions.json",
-      bytes: new TextEncoder().encode(
+          document.sha256,
+          snapshot.envelope.fields as SigningField[],
+          values,
+          document.id,
+        );
+        const finalBytes = await appendApprovalReceipt(rendered.bytes,{envelopeId:job.envelope_id,documentId:document.id,originalHash:document.sha256,snapshotHash,recipients:snapshot.recipients,decisions});
+        await spool.add(`original/${document.id}.pdf`, bytes, "application/pdf");
+        const sha256 = await spool.add(`final/${document.id}.pdf`, finalBytes, "application/pdf");
+        await store(document.id, finalBytes, "application/pdf", sha256, signedDocumentName(document.id, snapshot.documents));
+      }
+      await spool.add("decisions.json", new TextEncoder().encode(
         JSON.stringify({ snapshotHash, decisions }, null, 2),
-      ),
-      mediaType: "application/json",
-    });
-    files.push({
-      path: "snapshot.json",
-      bytes: new TextEncoder().encode(JSON.stringify({
-        version: 1,
-        snapshotHash,
-        envelope: snapshot.envelope,
-        recipients: snapshot.recipients.map((recipient: {
-          id: string;
-          name: string;
-          method: string;
-          position: number;
-        }) => ({
-          id: recipient.id,
-          name: recipient.name,
-          method: recipient.method,
-          position: recipient.position,
-        })),
-        documents: snapshot.documents.map((document: {
-          id: string;
-          name: string;
-          sha256: string;
-          byte_size: number;
-          page_count: number;
-        }) => ({
-          id: document.id,
-          name: document.name,
-          sha256: document.sha256,
-          byteSize: document.byte_size,
-          pageCount: document.page_count,
-          originalEntry: `original/${document.id}.pdf`,
-          finalEntry: `final/${document.id}.pdf`,
-        })),
-      }, null, 2)),
-      mediaType: "application/json",
-    });
-    const manifest = await evidencePackage(
-      job.envelope_id,
-      files,
-      { snapshotHash, method: "email_approval", queuedAt: job.created_at },
-      new Date().toISOString(),
-    );
-    const archive = createEvidenceZip([
-      ...files,
-      {path:"checksums.sha256",bytes:new TextEncoder().encode(manifest.entries.map(e=>`${e.sha256}  ${e.path}`).join("\n")+"\n"),mediaType:"text/plain"},
-      {
-        path: "manifest.json",
-        bytes: new TextEncoder().encode(JSON.stringify(manifest)),
-        mediaType: "application/json",
-      },
-    ]);
-    const verification=await verifyEvidenceZip(archive);
-    if(!verification.verified)throw Error("EVIDENCE_ARCHIVE_INVALID");
-    await store("evidence", archive, "application/zip");
-    return finish({ status: "completed", result: { files: result, manifest } });
+      ), "application/json");
+      await spool.add("snapshot.json", new TextEncoder().encode(JSON.stringify({
+          version: 1,
+          snapshotHash,
+          envelope: snapshot.envelope,
+          recipients: snapshot.recipients.map((recipient: {
+            id: string;
+            name: string;
+            method: string;
+            position: number;
+          }) => ({
+            id: recipient.id,
+            name: recipient.name,
+            method: recipient.method,
+            position: recipient.position,
+          })),
+          documents: snapshot.documents.map((document: {
+            id: string;
+            name: string;
+            sha256: string;
+            byte_size: number;
+            page_count: number;
+          }) => ({
+            id: document.id,
+            name: document.name,
+            sha256: document.sha256,
+            byteSize: document.byte_size,
+            pageCount: document.page_count,
+            originalEntry: `original/${document.id}.pdf`,
+            finalEntry: `final/${document.id}.pdf`,
+          })),
+        }, null, 2)), "application/json");
+      const { archive, sha256, manifest } = await spool.finish(job.envelope_id, {
+        snapshotHash, method: "email_approval", queuedAt: job.created_at,
+      });
+      await store("evidence", archive, "application/zip", sha256);
+      return await finish({ status: "completed", result: { files: result, manifest } });
+    } finally {
+      await spool.close().catch(() => {
+        console.error(JSON.stringify({ event: "evidence_temp_cleanup_failed" }));
+      });
+    }
   }
   throw Error("UNKNOWN_SIGNING_JOB");
 }

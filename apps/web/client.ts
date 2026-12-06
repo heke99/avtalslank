@@ -39,6 +39,8 @@ export const friendlyError = (message: string) =>
     ROLE_MAPPING_REQUIRED: "Välj en mottagare för varje roll i fältmallen.",
     INVALID_FIELDS: "Kontrollera fältens etiketter, typer och obligatoriska värden.",
     FIELD_OUTSIDE_PAGE: "Ett fält ligger utanför sidan. Kontrollera placering, bredd och höjd.",
+    KEY_ROTATION_PENDING: "Ett nyckelbyte är redan påbörjat. Bekräfta det eller återkalla ersättningsnyckeln.",
+    KEY_ROTATION_NOT_FOUND: "Det finns inget påbörjat byte för nyckeln.",
     KEY_NOT_ACTIVE: "Nyckeln är utgången eller återkallad. Skapa en ny nyckel.",
     INVALID_KEY_EXPIRY: "Välj en giltighetstid mellan 1 och 365 dagar eller utan slutdatum.",
     INVALID_KEY: "Ange ett nyckelnamn och minst en giltig behörighet.",

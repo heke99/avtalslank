@@ -1384,10 +1384,10 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         },
         storage: {
           from: (bucket: string) => ({
-            upload: async (path: string, bytes: Uint8Array) => {
+            upload: async (path: string, bytes: Uint8Array | Blob) => {
               if (objects.has(bucket + "/" + path))
                 return { error: Error("EXISTS") };
-              objects.set(bucket + "/" + path, bytes);
+              objects.set(bucket + "/" + path, bytes instanceof Blob ? new Uint8Array(await bytes.arrayBuffer()) : bytes);
               await db.exec("reset role");
               await db.query(
                 "insert into storage.objects(bucket_id,name) values($1,$2)",
@@ -2076,6 +2076,26 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     const cached=await one("select public.al_api_dispatch($1,'save_draft',$2,'security-cache-001') data",[cacheHash,{title:'Security cached mutation'}]);assert.deepEqual((await one("select public.al_api_dispatch($1,'save_draft',$2,'security-cache-001') data",[cacheHash,{title:'Security cached mutation'}])).data,cached.data);
     await db.exec('reset role');await db.query("update public.al_api_keys set expires_at=now()-interval '1 second' where id=$1",[cacheKey.id]);await service();await assert.rejects(one("select public.al_api_dispatch($1,'save_draft',$2,'security-cache-001') data",[cacheHash,{title:'Security cached mutation'}]),/INVALID_API_KEY/);
     const foreign=await manage('create',{name:'Other tenant',prefix:'al_live_99887771',tokenHash:await sha256Hex('foreign-security'),scopes:['envelopes:read']},b,ob);
+    await service();
+    const previousHash = await sha256Hex("synthetic-original-rotation");
+    const replacementHash = await sha256Hex("synthetic-replacement-rotation");
+    const previous = await manage("create", { name:"Planned rotation",prefix:"al_live_99887773",
+      tokenHash:previousHash,scopes:["envelopes:read"],expiresAt:expiry });
+    const planned = (await one("select public.al_plan_api_key_rotation($1,$2,'stage',$3) data",[a,oa,
+      {id:previous.id,prefix:"al_live_99887774",tokenHash:replacementHash},
+    ])).data;
+    const listedPlan = (await manage("list")).find((row:any) => row.id===planned.id);
+    assert.equal(listedPlan.rotates_key_id,previous.id);
+    // Both keys remain authorized even if the integration never received the stage response.
+    for (const hash of [previousHash,replacementHash]) await one('select public.al_query_envelopes(null,$1,null) data',[hash]);
+    await assert.rejects(db.query("select public.al_plan_api_key_rotation($1,$2,'stage',$3)",[a,oa,
+      {id:previous.id,prefix:"al_live_99887775",tokenHash:"d".repeat(64)},
+    ]),/KEY_ROTATION_PENDING/);
+    const confirmPlan = () => one("select public.al_plan_api_key_rotation($1,$2,'confirm',$3) data",[a,oa,{id:planned.id}]);
+    assert.deepEqual((await confirmPlan()).data,{id:planned.id,confirmed:true});
+    assert.deepEqual((await confirmPlan()).data,{id:planned.id,confirmed:true});
+    await assert.rejects(one('select public.al_query_envelopes(null,$1,null) data',[previousHash]),/INVALID_API_KEY/);
+    await one('select public.al_query_envelopes(null,$1,null) data',[replacementHash]);
     assert.ok((await manage('revoke_all')).count>0);await db.exec('reset role');assert.equal((await one('select revoked_at from public.al_api_keys where id=$1',[foreign.id])).revoked_at,null);
   });
   await t.test('legal evidence matches the published snapshot, requires explicit verified acceptance and is immutable',async()=>{
@@ -2225,10 +2245,25 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     await actor(b);await assert.rejects(db.query('select public.al_my_commercial($1)',[oa]),/ACCESS_DENIED/);await assert.rejects(db.query('select * from al_private.commercial_offers'),/permission denied/);
     await actor(a,'service_role');await assert.rejects(db.query('select public.al_api_payment_guard($1)',['f'.repeat(64)]),/PAYMENT_REQUIRED/);
     await admin();await call('save_price',{code:'noapi',revision:0,reason:'Non API price test',terms:{...terms,apiIncluded:false}});catalog=await call('catalog');const noapi=catalog.find((c:any)=>c.code==='noapi');
+    await db.exec('reset role');await db.query("update al_private.api_entitlements set paid_until=now()+interval '1 day' where organization_id=$1",[oa]);
+    await admin();
+    const beforeApiCount=(await call('overview')).paidApi;
     await call('assign_offer',{priceId:noapi.id,revision:1,reference:'no-api-offer',reason:'Remove API from price scope'},oa);
+    assert.equal((await call('overview')).paidApi,beforeApiCount-1);
+    assert.deepEqual(((await one("select public.al_my_payment_status($1) data",[oa])).data).apiAccess,false);
+
     await db.exec('reset role');await db.query("update al_private.api_entitlements set paid_until=now()+interval '1 day' where organization_id=$1",[oa]);await actor(a,'service_role');await assert.rejects(db.query('select public.al_api_payment_guard($1)',['f'.repeat(64)]),/PAYMENT_REQUIRED/);
     await admin();await call('note',{body:'Synthetic support note',reason:'Record support context'},oa);company=await call('company',{},oa);assert.equal(company.history.length,2);assert.equal(company.notes[0].body,'Synthetic support note');
     const billing=(await one('select public.al_platform_billing_status() data')).data;assert.equal(Number(billing.sync.find((j:any)=>j.status==='blocked').count),4);
+    await call('archive_price',{code:'api',revision:4,reason:'Archive the published synthetic price'});
+    assert.deepEqual((await one('select public.al_public_prices() data')).data,[]);
+    await db.exec('reset role');
+    const sync=await one("select terms,status from al_private.billing_sync_tasks where target_type='price_visibility' and catalog_revision=5");
+    assert.equal(sync.terms.active,false);
+    assert.equal(sync.status,'blocked');
+    await admin();
+    await call('archive_price',{code:'api',revision:5,reason:'Restore synthetic price after test'});
+
     await db.exec('reset role');await db.query("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({role:'anon'})]);await db.exec('set role anon');const pub=await one('select public.al_public_prices() data');assert.ok(!JSON.stringify(pub).includes('private-offer-a'));await assert.rejects(db.query("select public.al_platform_commercial('catalog')"),/permission denied/);
   });
 
@@ -2326,6 +2361,16 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     await service();assert.equal((await one('select public.al_document_quote($1,null,$2,$3) data',[a,oa,e.id])).data.complimentary,true);
     assert.equal((await one('select public.al_document_quote($1,null,$2,$3) data',[b,oa,e.id])).data.totalOre,1300);
     await db.exec('reset role');
+    await admin();
+    const subscription=(await one("select public.al_platform_commercial('catalog') data")).data.find((item:any) => item.code==='api');
+    const current=(await one("select public.al_platform_commercial('company',$1) data",[oa])).data;
+    await one("select public.al_platform_commercial('assign_offer',$1,$2) data",[oa,{priceId:subscription.id,
+      revision:current.offer.revision,reference:'zero-rate-package',reason:'Switch from per-document to zero-rate subscription'}]);
+    await service();
+    const zero=(await one("select public.al_document_quote($1,null,$2,$3) data",[b,oa,e.id])).data;
+    assert.notEqual(zero.complimentary,true);
+    assert.equal(zero.unitOre,0);
+    await db.exec('reset role');
     await db.query("update public.al_memberships set role='admin',active=false where organization_id=$1 and user_id=$2",[oa,b]);
 
   });
@@ -2380,7 +2425,25 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     const detail=(await one("select public.al_platform('detail',$1) data",[oa])).data;assert.equal(detail.entitlement.payment_reference,second.reference);
     await one('select public.al_reverse_recorded_payment($1,$2) data',[first.reference,'Earlier receipt was reversed']);await service();await db.query('select public.al_api_payment_guard($1)',['f'.repeat(64)]);
     await db.exec('reset role');await db.query("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:a,role:'authenticated',aal:'aal2'})]);await db.exec('set role authenticated');await one('select public.al_reverse_recorded_payment($1,$2) data',[second.reference,'Current receipt was reversed']);
-    await assert.rejects(db.query("select public.al_platform('record_payment',$1,$2)",[oa,second]),/PAYMENT_REVERSED/);await service();await assert.rejects(db.query('select public.al_api_payment_guard($1)',['f'.repeat(64)]),/PAYMENT_REQUIRED/);
+    await assert.rejects(db.query("select public.al_platform('record_payment',$1,$2)",[oa,second]),/PAYMENT_REVERSED/);
+    const fallback=(await one("select public.al_platform('detail',$1) data",[oa])).data.entitlement;
+    assert.equal(fallback.payment_reference,"integrity-late-short-period");
+    assert.equal((await one("select public.al_my_payment_status($1) data",[oa])).data.apiAccess,true);
+    await service();
+    await db.query('select public.al_api_payment_guard($1)',['f'.repeat(64)]);
+    await db.exec("reset role");
+    await db.query("update public.al_api_keys set scopes=array['envelopes:read','billing:read'] where token_hash=$1",["f".repeat(64)]);
+    await service();
+    const billing=(await one("select public.al_api_dispatch($1,'billing','{}',null) data",["f".repeat(64)])).data;
+    assert.equal(billing.enabled,false);
+    assert.equal(billing.paymentPeriod.apiAccess,true);
+    await db.exec("reset role");
+    const remaining = await db.query<{ reference: string }>("select reference from al_private.payment_receipts p where organization_id=$1 and paid_until>now() and not exists(select 1 from al_private.payment_reversals r where r.reference=p.reference)",[oa]);
+    await db.query("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:a,role:'authenticated',aal:'aal2'})]);
+    await db.exec("set role authenticated");
+    for (const row of remaining.rows) await one("select public.al_reverse_recorded_payment($1,'No remaining validation period') data",[row.reference]);
+    await service();
+    await assert.rejects(db.query('select public.al_api_payment_guard($1)',['f'.repeat(64)]),/PAYMENT_REQUIRED/);
     await actor(b);await assert.rejects(db.query('select public.al_reverse_recorded_payment($1,$2)',[second.reference,'Unauthorized reversal attempt']),/PLATFORM_ADMIN_REQUIRED/);
   });
   await t.test("audit recovery closes exhausted leases and allows only tenant admins to restart finalization",async()=>{
@@ -2547,6 +2610,21 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     const query = async (term:string) => (await one("select public.al_search_signed($1,null,$2,$3,null,100) data",[a,workspace,term])).data;
     assert.ok((await query("Historical agreement")).items.some((item:any) => item.id === agreement.id));
     assert.deepEqual((await query("5590123450")).items,[]);
+  });
+  await t.test("active invitations precede history and monthly usage follows Stockholm dates", async () => {
+    await actor(a);
+    const workspace=(await one("select public.al_create_organization('Listing boundaries',null) id")).id;
+    const agreement=(await one("select public.al_save_draft($1,'Month boundary') data",[workspace])).data;
+    await db.exec("reset role");
+    await db.query("insert into public.al_usage_events(organization_id,event_key,kind,quantity,envelope_id,occurred_at) values($1,'local-month-1','document_completed',3,$2,'2026-10-31T23:30:00Z'),($1,'local-month-2','document_completed',7,$2,'2026-11-30T23:30:00Z')",[workspace,agreement.id]);
+    await db.query("insert into al_private.team_invitations(organization_id,email,role,token_hash,created_by,created_at,revoked_at) select $1,'old-'||n||'@example.invalid','reader',encode(sha256(convert_to(n::text,'UTF8')),'hex'),$2,now(),now() from generate_series(1,205) n",[workspace,a]);
+    await db.query("insert into al_private.team_invitations(organization_id,email,role,token_hash,created_by,created_at) values($1,'pending-boundary@example.invalid','reader',$3,$2,now()-interval '1 day')",[workspace,a,"e".repeat(64)]);
+    await actor(a);
+    assert.equal((await one("select public.al_usage_by_month($1,'2026-11') data",[workspace])).data.counts.document_completed,3);
+    await service();
+    const invites=(await one("select public.al_team_command($1,$2,'list') data",[a,workspace])).data;
+    assert.equal(invites.length,200);
+    assert.ok(invites.some((invitation:any) => invitation.email==="pending-boundary@example.invalid"));
   });
   await t.test("draft API updates use the existing optimistic edit without clearing omitted fields", async () => {
     await actor(a);

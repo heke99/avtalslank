@@ -1,3 +1,4 @@
+import { forgetRecoverySession, isRecoverySession } from "./recovery-session";
 import { createPdfPreviewCache } from "./PdfFieldPage";
 import {PdfTemplateEditor,type PdfTemplate,type CreatePdfDraft} from "./PdfTemplateEditor";
 import {bounded} from "./session";
@@ -1077,7 +1078,7 @@ function PasswordReset({
               Till arbetsytan
             </a>
           </>
-        ) : !session ? (
+        ) : !isRecoverySession(session) ? (
           <p>
             Öppna en giltig återställningslänk från din e-post för att
             fortsätta.
@@ -1086,6 +1087,7 @@ function PasswordReset({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              if (!isRecoverySession(session)) return;
               const f = new FormData(e.currentTarget);
               if (f.get("password") !== f.get("confirm")) {
                 onError(new Error("PASSWORD_MISMATCH"));
@@ -1097,6 +1099,7 @@ function PasswordReset({
                   password: String(f.get("password")),
                 });
                 if (error) throw error;
+                forgetRecoverySession();
                 setDone(true);
               } catch (error) {
                 onError(error);
@@ -2147,7 +2150,7 @@ function Templates({
           Ny fältmall
         </button>
       </div>
-      <div className="template-filters"><label>Sök fältmall<input value={query} onChange={ev=>setQuery(ev.target.value)} placeholder="Namn, etikett eller mottagarroll"/></label><label>Sortera fältmallar<select aria-label="Sortera fältmallar" value={sort} onChange={ev=>setSort(ev.target.value)}><option value="name">Namn A–Ö</option><option value="fields">Flest fält</option><option value="version">Högst version</option></select></label><p>{shown.length} av {templates.length} fältmallar</p></div>
+      <div className="template-filters"><label>Sök mall<input value={query} onChange={ev=>setQuery(ev.target.value)} placeholder="Namn, etikett eller mottagarroll"/></label><label>Sortera mallar<select aria-label="Sortera mallar" value={sort} onChange={ev=>setSort(ev.target.value)}><option value="name">Namn A–Ö</option><option value="fields">Flest fält</option><option value="version">Högst version</option></select></label><p>{shown.length} av {templates.length} mallar</p></div>
       <section className="panel">
         {!templates.length ? (
           <Empty
@@ -2160,14 +2163,23 @@ function Templates({
               </button>
             }
           />
+        ) : !shown.length ? (
+          <p className="empty-card">Inga mallar matchar sökningen.</p>
         ) : (
-          shown.length?shown.map((t) => t.pdf_path ? (
+          <>
+            {shown.some(t => t.pdf_path) && <section aria-label="PDF-mallar">
+              <h3>PDF-mallar</h3>
+              {shown.filter(t => t.pdf_path).map(t => (
             <div className="list-row pdf-template-row" key={t.id}>
               <Layers size={18}/><div className="grow"><strong>{t.name}</strong><small>PDF-mall · {t.fields.length} fält</small></div>
               <button className="primary" onClick={()=>setPdfEditor({template:{...t,pdf_path:t.pdf_path!},useTemplate:true})}>Använd mall</button>
               <button className="secondary" aria-label={"Redigera "+t.name} onClick={()=>setPdfEditor({template:{...t,pdf_path:t.pdf_path!},useTemplate:false})}>Redigera</button>
             </div>
-          ) : (
+              ))}
+            </section>}
+            {shown.some(t => !t.pdf_path) && <section aria-label="Fältmallar">
+              <h3>Fältmallar</h3>
+              {shown.filter(t => !t.pdf_path).map(t => (
             <button
               className="template-row"
               key={t.id}
@@ -2182,7 +2194,9 @@ function Templates({
               </span>
               <ArrowUpRight size={18} />
             </button>
-          )):<p className="empty-card">Inga fältmallar matchar sökningen.</p>
+              ))}
+            </section>}
+          </>
         )}
       </section>
       {open && (

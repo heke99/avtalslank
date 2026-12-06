@@ -30,19 +30,25 @@ export interface EvidenceZipVerification {
  * value and would make deterministic output dependent on a compression engine.
  */
 export function createEvidenceZip(files: readonly EvidenceZipInput[]): Uint8Array {
+  const sources = files.map(file => ({ path: file.path, size: file.bytes.byteLength, crc: evidenceCrc32(file.bytes), source: file.bytes }));
+  const { entries, trailer } = evidenceZipLayout(sources);
+  return concat([...entries.flatMap(entry => [entry.header, entry.source]), ...trailer]);
+}
+
+export function evidenceZipLayout<T>(files: readonly { path: string; size: number; crc: number; source: T }[]) {
   if (files.length === 0 || files.length > MAX_FILE_COUNT) throw new Error('EVIDENCE_ZIP_FILE_COUNT_INVALID');
   const ordered = [...files].map((file) => ({ ...file, path: validatePath(file.path) }))
     .sort((left, right) => left.path.localeCompare(right.path, 'en'));
   assertUniquePaths(ordered.map((file) => file.path));
 
-  const localParts: Uint8Array[] = [];
+  const entries: { header: Uint8Array; source: T }[] = [];
   const centralParts: Uint8Array[] = [];
   let offset = 0;
 
   for (const file of ordered) {
-    if (file.bytes.byteLength > MAX_FILE_BYTES) throw new Error('EVIDENCE_ZIP_FILE_TOO_LARGE');
+    if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > MAX_FILE_BYTES) throw new Error('EVIDENCE_ZIP_FILE_TOO_LARGE');
     const name = new TextEncoder().encode(file.path);
-    const crc = crc32(file.bytes);
+    const crc = file.crc;
     const localHeader = new Uint8Array(30 + name.byteLength);
     const localView = new DataView(localHeader.buffer);
     localView.setUint32(0, LOCAL_FILE_HEADER_SIGNATURE, true);
@@ -52,12 +58,12 @@ export function createEvidenceZip(files: readonly EvidenceZipInput[]): Uint8Arra
     localView.setUint16(10, FIXED_DOS_TIME, true);
     localView.setUint16(12, FIXED_DOS_DATE, true);
     localView.setUint32(14, crc, true);
-    localView.setUint32(18, file.bytes.byteLength, true);
-    localView.setUint32(22, file.bytes.byteLength, true);
+    localView.setUint32(18, file.size, true);
+    localView.setUint32(22, file.size, true);
     localView.setUint16(26, name.byteLength, true);
     localView.setUint16(28, 0, true);
     localHeader.set(name, 30);
-    localParts.push(localHeader, file.bytes);
+    entries.push({ header: localHeader, source: file.source });
 
     const centralHeader = new Uint8Array(46 + name.byteLength);
     const centralView = new DataView(centralHeader.buffer);
@@ -69,8 +75,8 @@ export function createEvidenceZip(files: readonly EvidenceZipInput[]): Uint8Arra
     centralView.setUint16(12, FIXED_DOS_TIME, true);
     centralView.setUint16(14, FIXED_DOS_DATE, true);
     centralView.setUint32(16, crc, true);
-    centralView.setUint32(20, file.bytes.byteLength, true);
-    centralView.setUint32(24, file.bytes.byteLength, true);
+    centralView.setUint32(20, file.size, true);
+    centralView.setUint32(24, file.size, true);
     centralView.setUint16(28, name.byteLength, true);
     centralView.setUint16(30, 0, true);
     centralView.setUint16(32, 0, true);
@@ -80,7 +86,7 @@ export function createEvidenceZip(files: readonly EvidenceZipInput[]): Uint8Arra
     centralView.setUint32(42, offset, true);
     centralHeader.set(name, 46);
     centralParts.push(centralHeader);
-    offset += localHeader.byteLength + file.bytes.byteLength;
+    offset += localHeader.byteLength + file.size;
   }
 
   const centralDirectory = concat(centralParts);
@@ -94,9 +100,8 @@ export function createEvidenceZip(files: readonly EvidenceZipInput[]): Uint8Arra
   endView.setUint32(12, centralDirectory.byteLength, true);
   endView.setUint32(16, offset, true);
   endView.setUint16(20, 0, true);
-  const archive = concat([...localParts, centralDirectory, end]);
-  if (archive.byteLength > MAX_ARCHIVE_BYTES) throw new Error('EVIDENCE_ZIP_TOO_LARGE');
-  return archive;
+  if (offset + centralDirectory.byteLength + end.byteLength > MAX_ARCHIVE_BYTES) throw new Error('EVIDENCE_ZIP_TOO_LARGE');
+  return { entries, trailer: [centralDirectory, end] };
 }
 
 export async function verifyEvidenceZip(bytes: Uint8Array): Promise<EvidenceZipVerification> {
@@ -204,7 +209,7 @@ function parseEvidenceZip(bytes: Uint8Array): readonly EvidenceZipInput[] {
     const dataEnd = dataStart + compressedSize;
     if (dataEnd > centralOffset) throw new Error('EVIDENCE_ZIP_FILE_TRUNCATED');
     const fileBytes = bytes.subarray(dataStart, dataEnd);
-    if (crc32(fileBytes) !== expectedCrc) throw new Error(`CRC mismatch: ${path}`);
+    if (evidenceCrc32(fileBytes) !== expectedCrc) throw new Error(`CRC mismatch: ${path}`);
     files.push({ path, bytes: fileBytes });
     cursor = centralEnd;
   }
@@ -261,7 +266,7 @@ function readUint32(bytes: Uint8Array, offset: number): number {
   return new DataView(bytes.buffer, bytes.byteOffset + offset, 4).getUint32(0, true);
 }
 
-function crc32(bytes: Uint8Array): number {
+export function evidenceCrc32(bytes: Uint8Array): number {
   let crc = 0xffffffff;
   for (const byte of bytes) {
     crc ^= byte;

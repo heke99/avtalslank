@@ -1,4 +1,5 @@
 export type KeyRecord = {
+  rotates_key_id?: string | null;
     id: string;
     name: string;
     prefix: string;
