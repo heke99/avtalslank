@@ -351,8 +351,8 @@ export async function finalPdf(
     const size = Math.min(12, rect.height * 0.7);
     let width: number;
     try { width=font.widthOfTextAtSize(text,size); }
-    catch { throw Error("FIELD_TEXT_ENCODING"); }
-    if (width > rect.width) throw Error("FIELD_TEXT_OVERFLOW");
+    catch { throw Object.assign(Error("FIELD_TEXT_ENCODING"), { fieldId: f.id }); }
+    if (width > rect.width) throw Object.assign(Error("FIELD_TEXT_OVERFLOW"), { fieldId: f.id });
     page.drawText(text, {
       x: rect.x,
       y: rect.y + (rect.height - size) / 2,
