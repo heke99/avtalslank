@@ -64,7 +64,7 @@ function ScopedSignedAgreementSearch({orgId, admin = false, onOpen}: SignedSearc
       <button className="primary" disabled={pending !== null}>{pending === "search" ? "Söker…" : "Sök signerade avtal"}</button>
     </form>
     {error && <p role="alert">{error}</p>}
-    <div aria-live="polite" aria-atomic="true">
+    <div role={pending || result ? "status" : undefined} aria-live="polite" aria-atomic="true">
       {pending === "search" ? "Söker signerade avtal…" : pending === "more" ? "Hämtar fler signerade avtal…"
         : result && <p>{result.query ? `Resultat för ”${result.query}”` : "Signerade avtal i registret"}</p>}
     </div>
