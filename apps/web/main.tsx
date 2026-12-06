@@ -1140,6 +1140,26 @@ function Auth() {
     [accountKind,setAccountKind]=useState<AccountKind>('company'),
     [plan,setPlan]=useState(selectedPlan(new URLSearchParams(location.search).get("plan"))??"");
   useEffect(()=>{if(!["/login","/signup"].includes(location.pathname.replace(/\/$/,"")))return;const url=new URL(location.href);url.pathname=mode==="register"?"/signup":"/login";if(mode==="reset")url.searchParams.set("mode","reset");else url.searchParams.delete("mode");history.replaceState(null,"",url);},[mode]);
+  async function resendConfirmation() {
+    const input = emailInput.current;
+    if (!input || !input.reportValidity() || busy || !configured) return;
+    setBusy(true);
+    setNotice("");
+    setSuccess("");
+    try {
+      const result = await bounded(supabase.auth.resend({
+        type: "signup",
+        email: input.value,
+        options: { emailRedirectTo: location.origin + (location.pathname.startsWith("/join") ? "/join/" : "") },
+      }));
+      if (result.error) throw result.error;
+      setSuccess("Om adressen väntar på bekräftelse får du en ny länk via e-post.");
+    } catch (error) {
+      setNotice(displayError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
   function changeMode(next: typeof mode) {
     setNotice("");
     setShowPassword(false);
@@ -1300,6 +1320,8 @@ function Auth() {
             </button>
           </form>
           <div className="auth-actions">
+            {mode === "login" && <button className="text-button" type="button" disabled={busy || !configured}
+              onClick={() => void resendConfirmation()}>Skicka nytt bekräftelsemejl</button>}
             {mode === "login" ? (
               <button className="secondary full" type="button" disabled={busy} onClick={() => changeMode("register")}>
                 Skapa konto
@@ -1684,7 +1706,8 @@ function EnvelopeDetail({
                 </span>
                 <span className="method-label">{methodLabels[r.method]}</span>
                 {locked && <span>{recipientStatusLabel(r.status)}</span>}
-                {locked && ["sent","in_progress"].includes(e.status) && r.status==="pending" && <RemindRecipient orgId={orgId} envelopeId={e.id} recipientId={r.id}/>}
+                {locked && ["sent","in_progress"].includes(e.status) && r.status==="pending" &&
+                  (!e.sequential || !recipients.some(previous => previous.position < r.position && previous.status !== "signed")) && <RemindRecipient orgId={orgId} envelopeId={e.id} recipientId={r.id}/>}
                 {!locked && (
                   <RecipientTools
                     orgId={orgId}
