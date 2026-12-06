@@ -1165,7 +1165,7 @@ test('a late signing price from an older generation is discarded',async({page})=
  await page.route('**/v1/envelopes/'+editorEnvelopeId+'/party*',r=>r.fulfill({json:{data:{ok:true}}}));
  await page.route('**/rest/v1/rpc/al_capabilities',r=>r.fulfill({json:[{method:'email_approval',enabled:true}]}));
  await page.reload();
- await page.getByRole('button',{name:'Öppna Mallavtal',exact:true}).click();
+ await expect(page.getByRole("heading", { name: "Mallavtal", exact: true })).toBeVisible();
  await page.getByRole('button',{name:/Granska & skicka/}).click();
  await expect.poll(()=>calls).toBe(1);
  await page.getByText('Företagsuppgifter för Mottagaren',{exact:true}).click();
@@ -2341,7 +2341,7 @@ test("completed signer view labels sender, deadline and expired downloads indepe
   await page.clock.install({ time: new Date("2026-12-03T15:59:50Z") });
   await page.route("**/v1/signer/view", route => route.fulfill({ json: { data: {
     title: "Färdigt mottagaravtal", senderName: "Fryst testbolag", status: "completed",
-    snapshotHash: "a".repeat(64), expiresAt: "2026-12-03T16:00:00Z",
+    snapshotHash: "a".repeat(64), expiresAt: "2026-12-02T16:00:00Z", downloadUntil: "2026-12-03T16:00:00Z",
     recipient: { id: editorRecipientId, name: "Testmottagaren", method: "email_approval", status: "signed" },
     fields: [], documents: [], waiting: false,
   } } }));
