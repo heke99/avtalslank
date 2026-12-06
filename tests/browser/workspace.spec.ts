@@ -525,7 +525,10 @@ test("public recipient: document review and explicit approval, no account requir
   await expect(page.getByText("Öppnat", { exact: true })).toBeVisible();
   await page.getByLabel("Ditt namn *", { exact: true }).fill("Anna Andersson");
   await page.getByLabel("Fullständigt namn *",{exact:true}).fill("Anna Andersson");
-  await page.getByLabel("Personnummer (ÅÅÅÅMMDDNNNN) *",{exact:true}).fill("199001010017");
+  const identityField = page.getByLabel("Personnummer (ÅÅÅÅMMDDNNNN) *", { exact: true });
+  await identityField.pressSequentially("1990 01 01 0017");
+  await expect(identityField).toHaveValue("1990 01 01 0017");
+  await identityField.fill("19900101-0017");
   await page.getByRole("checkbox").check();
   await page
     .getByRole("button", { name: "Godkänn avtal", exact: true })
