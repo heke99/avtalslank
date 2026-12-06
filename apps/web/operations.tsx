@@ -871,6 +871,16 @@ export function WorkspaceOperations({
                   <strong>{summary.data.counts[k] ?? 0}</strong>
                 </div>
               ))}
+              <p className="muted">
+                Antalen är inte en faktura. Abonnemang, dokumentpris och
+                eventuell kombination kan läggas till senare.
+              </p>
+            </div>
+          )}
+          {summary?.data.billing_as_of && (
+            <section className="operation-form" aria-label="Aktuell betalstatus">
+              <h3>Aktuell betalstatus</h3>
+              <p>Kontrollerad {new Date(summary.data.billing_as_of).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" })} (svensk tid)</p>
               <p>
                 Betalning:{" "}
                 {summary.data.billing_enabled ? "Aktiverad" : "Inte aktiverad"}.
@@ -880,12 +890,9 @@ export function WorkspaceOperations({
                   : summary.data.billing_model}
                 .
               </p>
-              <p className="muted">
-                Antalen är inte en faktura. Abonnemang, dokumentpris och
-                eventuell kombination kan läggas till senare.
-              </p>
-            </div>
+            </section>
           )}
+
         </>
       )}
       </div>

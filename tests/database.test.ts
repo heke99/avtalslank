@@ -1499,13 +1499,21 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
           [envelope.id],
         );
         await service();
+        await db.exec("reset role");
+        const frozenCompanyName = (await one("select name from public.al_organizations where id=$1", [oa])).name;
+        await service();
         const invitationTokens = new Map<string,string>();
         for (let count = 0; count < 2; count++) {
           const invitation = (await client.rpc("al_signing_worker",{p_action:"claim"})).data;
           assert.equal(invitation.job.kind,"invitation");
+          assert.equal((await client.rpc("al_signing_mail_preflight", {
+            p_job: invitation.job.id, p_lease: invitation.job.lease_token, p_token_hash: "0".repeat(64),
+          })).data, false);
+
           await processSigningJob(client,config,invitation,{
             fetch:async (_input: any,init: any) => {
               const mail = JSON.parse(init.body);
+              assert.ok(mail.text.includes("Skickat av " + frozenCompanyName));
               assert.equal(init.headers["idempotency-key"],invitation.job.effect_key);
               const token = new URL(mail.text.match(/https:\/\/[^\s]+/)[0]).hash.slice("#token=".length);
               assert.equal(token.length,64);
@@ -1572,14 +1580,22 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         }});
         assert.equal(secondApproval.data.envelopeStatus,"finalizing");
         sentToken=firstToken;
+        const deliveredRecipients: string[] = [];
         let finalize = (await client.rpc("al_signing_worker",{p_action:"claim"})).data;
         for (let count = 0; count < 2 && finalize.job.kind === "webhook"; count++) {
           await processSigningJob(client,config,finalize,{
             fetch:globalThis.fetch,
-            postWebhook:async()=>204,
+            postWebhook:async(_url, body) => {
+              const event = JSON.parse(body);
+              assert.equal(event.type, "recipient.signed");
+              assert.equal(event.email, undefined);
+              deliveredRecipients.push(event.recipientId);
+              return 204;
+            },
           });
           finalize = (await client.rpc("al_signing_worker",{p_action:"claim"})).data;
         }
+        assert.deepEqual(deliveredRecipients.toSorted(), [recipient.id, secondRecipient.id].toSorted());
         assert.equal(finalize.job.kind, "finalize");
         await processSigningJob(client, config, finalize);
         const result: any = await route("final");
@@ -1828,20 +1844,30 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     await db.query("update public.al_envelopes set status='sent' where id=$1",[e.id]);
     await db.query("insert into al_private.signing_cases(envelope_id,organization_id,snapshot,snapshot_hash,expires_at) values($1,$2,'{}',$3,now()+interval '1 day')",[e.id,oa,'a'.repeat(64)]);
     const link=crypto.randomUUID();await db.query("insert into al_private.signing_links(id,envelope_id,recipient_id,token_hash,expires_at) values($1,$2,$3,$4,now()+interval '1 day')",[link,e.id,r.id,'b'.repeat(64)]);
-    await db.query("insert into al_private.signing_outbox(organization_id,envelope_id,kind,effect_key,payload,status,created_at) values($1,$2,'invitation',$3,$4,'accepted',now()-interval '31 minutes')",[oa,e.id,crypto.randomUUID(),{recipientId:r.id,linkId:link}]);
+    await db.query("insert into al_private.signing_outbox(organization_id,envelope_id,kind,effect_key,payload,status,created_at,accepted_at) values($1,$2,'invitation',$3,$4,'accepted',now()-interval '31 minutes',now()-interval '31 minutes')",[oa,e.id,crypto.randomUUID(),{recipientId:r.id,linkId:link}]);
     const remind=async(user=a,org=oa)=>(await one('select public.al_remind_signer($1,null,$2,$3,$4) data',[user,org,e.id,r.id])).data;
     await service();await assert.rejects(remind(b,ob),/ENVELOPE_NOT_FOUND/);
+    await db.exec("reset role");
+    await db.query("update al_private.signing_outbox set accepted_at=now() where envelope_id=$1", [e.id]);
+    await service();await assert.rejects(remind(), /REMINDER_COOLDOWN/);
+    await db.exec("reset role");
+    await db.query("update al_private.signing_outbox set accepted_at=now()-interval '31 minutes' where envelope_id=$1", [e.id]);
+    await service();
     assert.equal((await remind()).count,1);await assert.rejects(remind(),/DELIVERY_PENDING/);
     await db.exec('reset role');await db.query("update al_private.signing_outbox set status='accepted' where envelope_id=$1",[e.id]);await service();await assert.rejects(remind(),/REMINDER_COOLDOWN/);
     for(let i=2;i<=3;i++){
-      await db.exec('reset role');await db.query("update al_private.signing_outbox set status='accepted',created_at=now()-interval '31 minutes' where envelope_id=$1",[e.id]);await db.query("update al_private.signing_reminders set last_queued_at=now()-interval '31 minutes' where recipient_id=$1",[r.id]);await service();assert.equal((await remind()).count,i);
+      await db.exec('reset role');await db.query("update al_private.signing_outbox set status='accepted',created_at=now()-interval '31 minutes' where envelope_id=$1",[e.id]);await db.query("update al_private.signing_outbox set accepted_at=now()-interval '31 minutes' where envelope_id=$1",[e.id]);await db.query("update al_private.signing_reminders set last_queued_at=now()-interval '31 minutes' where recipient_id=$1",[r.id]);await service();assert.equal((await remind()).count,i);
     }
     await db.exec('reset role');await db.query("update al_private.signing_outbox set status='reconcile' where envelope_id=$1",[e.id]);await service();await assert.rejects(remind(),/DELIVERY_RECONCILIATION_REQUIRED/);
     await db.exec('reset role');await db.query("update al_private.signing_outbox set status='accepted' where envelope_id=$1",[e.id]);await service();await assert.rejects(remind(),/REMINDER_LIMIT/);
     const own=(await one('select public.al_operational_status($1,null,$2) data',[a,oa])).data;
     assert.ok(own.deliveries.accepted>=4);await assert.rejects(db.query('select public.al_operational_status($1,null,$2)',[b,oa]),/ACCESS_DENIED/);
     await db.exec('reset role');assert.equal((await one('select count(*)::int n from al_private.signing_links where envelope_id=$1',[e.id])).n,1);
-    await db.query("update public.al_recipients set status='signed' where id=$1",[r.id]);await service();await assert.rejects(remind(),/RECIPIENT_NOT_PENDING/);
+    await db.query("update public.al_recipients set status='signed' where id=$1",[r.id]);
+    await db.query("update al_private.signing_outbox set status='failed' where envelope_id=$1",[e.id]);
+    const failed = await one("select id from al_private.signing_outbox where envelope_id=$1 limit 1", [e.id]);
+    await service();await assert.rejects(remind(),/RECIPIENT_NOT_PENDING/);
+    await assert.rejects(db.query("select public.al_recover_signing_email($1,$2,$3,$4,'retry')",[a,oa,e.id,failed.id]),/RECIPIENT_NOT_PENDING/);
   });
   await t.test('team HTTP adapter hashes opaque tokens before storage and rejects API-key team access',async()=>{
     const {operationsRoute}=await import('../supabase/functions/avtalslank-api/operations.ts');
@@ -1921,6 +1947,10 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
   });
   await t.test('webhook rotation requires a disabled tenant-owned endpoint and blocks uncertain delivery',async()=>{
     await service();const w=(await one("select public.al_configure_webhook($1,$2,'https://example.com/security-webhook',$3) data",[a,oa,'a'.repeat(64)])).data;
+    await assert.rejects(db.query(
+      "select public.al_configure_webhook($1,$2,'https://different.example.invalid/hooks',$3,$4,false)",
+      [a,oa,'b'.repeat(64),w.id],
+    ),/WEBHOOK_URL_IMMUTABLE/);
     const rotate=async(who=a,org=oa)=>(await one('select public.al_rotate_webhook($1,$2,$3,$4) data',[who,org,w.id,'b'.repeat(64)])).data;
     await assert.rejects(rotate(),/WEBHOOK_MUST_BE_DISABLED/);await assert.rejects(rotate(b,ob),/WEBHOOK_NOT_FOUND/);
     await db.exec('reset role');await db.query('update public.al_webhook_endpoints set active=false where id=$1',[w.id]);await db.query("insert into al_private.signing_outbox(organization_id,envelope_id,kind,effect_key,payload,status) values($1,$2,'webhook',$3,$4,'reconcile')",[oa,(await one('select envelope_id from al_private.signing_cases where organization_id=$1 limit 1',[oa])).envelope_id,crypto.randomUUID(),{endpointId:w.id}]);await service();await assert.rejects(rotate(),/WEBHOOK_DELIVERIES_PENDING/);
@@ -2187,10 +2217,17 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
       await db.exec("reset role");
       const state=await one("select status,last_error from al_private.signing_outbox where envelope_id=$1 and kind='finalize'",[envelope.envelope_id]);
       assert.deepEqual(state,{status:"failed",last_error:"FINALIZATION_ATTEMPTS_EXHAUSTED"});
+      await actor(a);
+      const before = (await one("select public.al_platform_commercial('overview') data")).data;
+      assert.ok(before.failedFinalizeJobs >= 1);
+
       await service();
       assert.deepEqual((await one("select public.al_retry_signing_finalize($1,$2,$3) data",[a,oa,envelope.envelope_id])).data,{queued:true});
       await db.exec("reset role");
       assert.deepEqual(await one("select status,attempts from al_private.signing_outbox where envelope_id=$1 and kind='finalize'",[envelope.envelope_id]),{status:"pending",attempts:0});
+      await actor(a);
+      const after = (await one("select public.al_platform_commercial('overview') data")).data;
+      assert.equal(after.failedFinalizeJobs, before.failedFinalizeJobs - 1);
       await service();
       await assert.rejects(db.query("select public.al_retry_signing_finalize($1,$2,$3)",[b,oa,envelope.envelope_id]),/ACCESS_DENIED/);
       // Postgres aborts the transaction after the expected rejection.
@@ -2221,6 +2258,35 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     assert.equal(labels[b], undefined);
     await actor(b);
     await assert.rejects(db.query("select public.al_team_member_labels($1)", [isolated]), /ACCESS_DENIED/);
+  });
+  await t.test("draft API updates use the existing optimistic edit without clearing omitted fields", async () => {
+    await actor(a);
+    const draft = (await one("select public.al_save_draft($1,'API draft','Keep this message',true,31) data", [oa])).data;
+    const { connectedRoute } = await import("../supabase/functions/avtalslank-api/connected.ts");
+    const client: any = { rpc: async (name: string, args: Record<string, unknown>) => {
+      try {
+        await service();
+        const keys = Object.keys(args);
+        const row = await one(`select public.${name}(${keys.map((key, index) => `${key} => $${index + 1}`).join(",")}) data`, Object.values(args));
+        return { data: row.data, error: null };
+      } catch (error) {
+        return { data: null, error };
+      }
+    }};
+    const path = `/v1/envelopes/${draft.id}/draft`;
+    const request = new Request(`https://avtalslank.test${path}`, { method: "POST" });
+    const updated: any = await connectedRoute(request, path, client, { actor: a, keyHash: null, organizationId: oa }, {
+      generation: draft.generation, title: "Updated title",
+    });
+    assert.equal(updated.data.title, "Updated title");
+    assert.equal(updated.data.message, "Keep this message");
+    assert.equal(updated.data.sequential, true);
+    assert.equal(updated.data.expires_days, 31);
+    assert.equal(updated.data.generation, draft.generation + 1);
+    await assert.rejects(connectedRoute(request, path, client, { actor: a, keyHash: null, organizationId: oa },
+      { generation: draft.generation, title: "Stale edit" }), /VERSION_CONFLICT/);
+    await assert.rejects(connectedRoute(request, path, client, { actor: b, keyHash: null, organizationId: ob },
+      { generation: updated.data.generation, title: "Other workspace" }), /ENVELOPE_NOT_FOUND/);
   });
   await db.close();
 });

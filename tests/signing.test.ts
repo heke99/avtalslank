@@ -186,6 +186,7 @@ test("email template escapes content and refuses external authentication links",
   const data = {
     name: "<script>",
     title: "A & B",
+    senderName: "Nord <Bolag>",
     url: "https://avtalslank.se/s/token",
     expiresAt: "2026-11-17T00:00:00Z",
   };
@@ -193,6 +194,8 @@ test("email template escapes content and refuses external authentication links",
   assert.ok(mail.html.includes("&lt;script&gt;"));
   assert.ok(!mail.html.includes("<script>"));
   assert.ok(mail.text.includes(data.url));
+  assert.ok(mail.text.includes("Skickat av Nord <Bolag>"));
+  assert.ok(mail.html.includes("Nord &lt;Bolag&gt;"));
   assert.throws(() =>
     signingInvitation(
       { ...data, url: "https://evil.example/s/token" },
@@ -275,6 +278,11 @@ test("webhook binds stable event identity and rejects arbitrary payload data", a
   const { verifyWebhook } = await import("../packages/webhooks/src/index.ts");
   assert.equal(await verifyWebhook(result, "a".repeat(32), 1000), true);
   assert.equal(result.deliveryKey, `${b}:${a}`);
+  const cancelled = await signingWebhook({ ...input, type: "envelope.cancelled" }, "a".repeat(32), 1000);
+  assert.equal(JSON.parse(cancelled.body).type, "envelope.cancelled");
+  assert.equal(await verifyWebhook(cancelled, "a".repeat(32), 1000), true);
+  const signed = await signingWebhook({ ...input, type: "recipient.signed", recipientId: a }, "a".repeat(32), 1000);
+  assert.equal(JSON.parse(signed.body).recipientId, a);
   await assert.rejects(
     signingWebhook(
       { ...input, email: "private@example.invalid" },
@@ -282,4 +290,32 @@ test("webhook binds stable event identity and rejects arbitrary payload data", a
       1000,
     ),
   );
+});
+
+test("worker marks a disabled webhook as failed before attempting any delivery", async () => {
+  const { processSigningJob } = await import("../apps/worker/signing.ts");
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const db = { rpc: async (name: string, args: Record<string, unknown>) => {
+    calls.push({ name, args });
+    return name === "al_webhook_delivery_context"
+      ? { data: null, error: { message: "WEBHOOK_DISABLED" } }
+      : { data: {}, error: null };
+  } };
+  await processSigningJob(db as any, {} as any, {
+    job: { id: a, kind: "webhook", lease_token: b, payload: {} },
+  }, {
+    fetch: async () => { throw Error("Unexpected email attempt"); },
+    postWebhook: async () => { throw Error("Unexpected webhook attempt"); },
+  });
+  assert.deepEqual(calls.map(call => call.name), ["al_webhook_delivery_context", "al_signing_worker"]);
+  assert.deepEqual(calls[1].args.p_payload, { status: "failed", error: "WEBHOOK_DISABLED" });
+});
+
+test("OpenAPI documents the current admin auth and unchanged review hash for complimentary signing", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const spec = JSON.parse(await readFile(new URL("../docs/openapi.json", import.meta.url), "utf8"));
+  assert.match(spec.info.description, /authorized platform administrators/);
+  assert.doesNotMatch(spec.info.description, /MFA-authenticated platform administrators/);
+  assert.match(spec.info.description, /including for complimentary signing/);
+  assert.ok(spec.paths["/v1/envelopes/{id}/draft"].post.responses["409"]);
 });

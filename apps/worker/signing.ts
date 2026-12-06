@@ -107,7 +107,7 @@ export async function processSigningJob(
   work: any,
   transports = { fetch: globalThis.fetch, postWebhook },
 ) {
-  const { job, snapshot, snapshotHash, expiresAt, decisions } = work;
+  const { job, snapshot, snapshotHash, expiresAt, decisions, senderName } = work;
   const finish = (payload: unknown) =>
     rpc(db, "al_signing_worker", {
       p_action: "finish",
@@ -127,6 +127,7 @@ export async function processSigningJob(
       {
         name: recipient.name,
         title: snapshot.envelope.title,
+        senderName,
         url: `${c.publicOrigin}/s/#token=${token}`,
         expiresAt,
       },
@@ -136,6 +137,20 @@ export async function processSigningJob(
       const url=`${c.publicOrigin}/s/#token=${token}`;
       mail={templateId:"signing-completion",version:1,subject:"Ditt signerade avtal finns att hämta",text:`Avtalet är färdigt. Öppna din personliga länk för att hämta slutdokumentet: ${url}\nLänken gäller till ${expiresAt}. Avtalslänk · Trafexa Nordic AB`,html:`<html lang="sv"><body><p>Avtalet är färdigt.</p><p><a href="${url}">Hämta ditt signerade avtal</a></p><p>Din personliga länk gäller till ${expiresAt}.</p><p>Avtalslänk · Trafexa Nordic AB</p></body></html>`};
     }
+    let eligible: boolean;
+    try {
+      eligible = await rpc(db, "al_signing_mail_preflight", {
+        p_job: job.id,
+        p_lease: job.lease_token,
+        p_token_hash: await sha256Hex(token),
+      });
+    } catch {
+      return finish({
+        ...retryDelivery(job.attempts, "temporary", Date.now()),
+        error: "EMAIL_PREFLIGHT_UNAVAILABLE",
+      });
+    }
+    if (!eligible) return finish({ status: "failed", error: "EMAIL_LINK_NOT_ELIGIBLE" });
     try {
       const response = await transports.fetch("https://api.resend.com/emails", {
         method: "POST",
@@ -183,10 +198,17 @@ export async function processSigningJob(
     }
   }
   if (job.kind === "webhook") {
-    const endpoint = await rpc(db, "al_webhook_delivery_context", {
-      p_id: job.id,
-      p_lease: job.lease_token,
-    });
+    let endpoint: { url: string; secret: string };
+    try {
+      endpoint = await rpc(db, "al_webhook_delivery_context", {
+        p_id: job.id,
+        p_lease: job.lease_token,
+      });
+    } catch (error) {
+      if (typeof error === "object" && error !== null && "message" in error && error.message === "WEBHOOK_DISABLED")
+        return finish({ status: "failed", error: "WEBHOOK_DISABLED" });
+      throw error;
+    }
     const signed = await signingWebhook(
       job.payload.event,
       endpoint.secret,

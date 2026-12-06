@@ -179,3 +179,14 @@ Omgångens 16 källposter provas med Chromium och simulerade serversvar. Ingen n
 | 3DEC-74, 3DEC-76, 3DEC-77, 3DEC-84 | Det frysta granskningsunderlaget har ett riktat prov. Skickade avtal öppnas i uppföljningen. Avtalsadressen överlever omladdning och återgången går till rätt lista. Det aktiva granskningssteget exponeras och rullas in på mobil. |
 
 15 källposter. Produktion kräver att migrationen för avsändaruppgifter och uppföljning tillämpas före uppdaterad webb och Edge. Chromium använder simulerade svar, och SQL-prov körs med riktiga approller i en lokal PostgreSQL-motor.
+
+### Åttonde omgången
+
+| Fynd | Rättning och prov |
+| --- | --- |
+| 3DEC-08, 3DEC-29, 3DEC-54, 3DEC-60 | Avstängda webhooks stoppas före leveransförsöket. Adressbyte kräver en ny webhook. Avbrutna avtal har en giltig webhookhändelse och signeringshändelser anger mottagarens ID. Databas- och workerprov täcker leveransgränsen. |
+| 3DEC-55, 3DEC-57, 3DEC-58, 3DEC-59, 3DEC-61 | Workern kontrollerar länken före utskick. Påminnelseintervall räknas från leverantörens accept. Omförsök kräver en mottagare som fortfarande kan få utskicket. Leveranshistoriken visar nästa försök och referens. Inbjudan visar fryst avsändarnamn. |
+| 3DEC-11, 3DEC-40, 3DEC-73 | Inloggningen erbjuder ny bekräftelselänk. Aktuell debitering visas separat från månadsrapporten. Publika priser kan läsas om efter fel och hanterar långsamma svar. Chromium provar flödena med simulerade svar. |
+| 3DEC-23, 3DEC-52, 3DEC-72 | API-dokumentationen beskriver faktiskt behörighetskrav och granskningshash. API-nycklar med skrivbehörighet kan ändra utkast med generationskontroll. Administratören kan skilja misslyckad filskanning från misslyckad PDF-finalisering. Databasprov kör med approller. |
+
+Fyra databasmigreringar behövs före uppdatering av webben, API:t och workern.

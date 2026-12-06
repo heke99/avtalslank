@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { draftSchema } from "../../../packages/domain/src/index.ts";
 import { pdfAttachment, signedDocumentName } from "../../../packages/signing/src/download-name.ts";
 import {finalPdf,type SigningField} from "../../../packages/signing/src/index.ts";
 import {signingDecisionFits} from "../../../packages/signing/src/decision.ts";
@@ -139,7 +141,7 @@ export async function connectedRoute(
   body: Record<string, unknown>,
 ) {
   const match = path.match(
-    /^\/v1\/envelopes\/([a-f0-9-]+)\/(fields|prepare|send|cancel|documents|deliveries|final|quote|party|retry-finalize|recover-email)$/i,
+    /^\/v1\/envelopes\/([a-f0-9-]+)\/(draft|fields|prepare|send|cancel|documents|deliveries|final|quote|party|retry-finalize|recover-email)$/i,
   );
   if (path === "/v1/webhooks" && req.method === "POST") {
     if (!identity.actor || identity.keyHash) throw Error("ADMIN_REQUIRED");
@@ -170,6 +172,17 @@ export async function connectedRoute(
       p_action: action,
       p_payload: payload,
     });
+  if (operation === "draft" && req.method === "POST") {
+    const { organizationId: _, ...updates } = body;
+    const patch = z.strictObject({
+      generation: z.number().int().positive(),
+      title: draftSchema.shape.title.optional(),
+      message: draftSchema.shape.message.removeDefault().optional(),
+      sequential: draftSchema.shape.sequential.removeDefault().optional(),
+      expiresDays: draftSchema.shape.expiresDays.removeDefault().optional(),
+    }).refine(value => Object.keys(value).length > 1).parse(updates);
+    return { data: await flow("update_draft", patch) };
+  }
   if(operation==="retry-finalize"&&req.method==="POST"){
     if(!identity.actor||identity.keyHash||!identity.organizationId)throw Error("ACCESS_DENIED");
     return {data:await call(db,"al_retry_signing_finalize",{p_actor:identity.actor,p_org:identity.organizationId,p_envelope:envelopeId})};

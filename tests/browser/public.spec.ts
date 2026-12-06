@@ -231,3 +231,44 @@ test("correcting a signup email preserves company details and clears the passwor
   expect(submitted.map(item => item.email)).toEqual(["fel@example.invalid", "ratt@example.invalid"]);
   expect(submitted[1].data.registration).toEqual(submitted[0].data.registration);
 });
+
+test("public prices accept a response slower than the refresh interval without overlap", async ({ page }) => {
+  await page.clock.install();
+  let activeReads = 0;
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/rest/v1/rpc/al_public_document_price", async route => {
+    activeReads++;
+    await wait;
+    return route.fulfill({ json: { documentOre: 425, includedSigners: 2, extraSignerOre: 100 } });
+  });
+  await page.route("**/rest/v1/rpc/al_public_prices", route => route.fulfill({ json: [] }));
+  await page.goto("/abonnemang");
+  await expect.poll(() => activeReads).toBe(1);
+  await page.clock.fastForward(17000);
+  expect(activeReads).toBe(1);
+  release();
+  await expect(page.getByText("4,25 kr", { exact: true })).toBeVisible();
+  await expect(page.getByText("Hämtar aktuella priser…")).toHaveCount(0);
+});
+
+test("login resends signup confirmation after reload without another registration", async ({ page }) => {
+  let resends = 0;
+  let registrations = 0;
+  await page.route(auth + "/auth/v1/signup**", route => {
+    registrations++;
+    return route.fulfill({ status: 400, json: { message: "Signup was not expected" } });
+  });
+  await page.route(auth + "/auth/v1/resend**", route => {
+    resends++;
+    expect(route.request().postDataJSON()).toMatchObject({ email: "pending@example.invalid", type: "signup" });
+    return route.fulfill({ json: {} });
+  });
+  await page.goto("/login");
+  await page.reload();
+  await page.getByLabel("E-postadress", { exact: true }).fill("pending@example.invalid");
+  await page.getByRole("button", { name: "Skicka nytt bekräftelsemejl" }).click();
+  await expect(page.getByRole("status")).toContainText("Om adressen väntar på bekräftelse");
+  expect(resends).toBe(1);
+  expect(registrations).toBe(0);
+});
