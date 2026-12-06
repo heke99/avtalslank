@@ -430,6 +430,7 @@ test("public recipient: document review and explicit approval, no account requir
     hash = createHash("sha256").update(bytes).digest("hex");
   let approved = false;
   let documentAttempts = 0;
+  let finalized = false;
   const recipient = "11111111-1111-4111-8111-111111111111",
     documentId = "22222222-2222-4222-8222-222222222222",
     fieldId = "33333333-3333-4333-8333-333333333333";
@@ -474,7 +475,7 @@ test("public recipient: document review and explicit approval, no account requir
           data: {
             title: "Kundavtal",
             message: "Läs igenom avtalet.",
-            status: approved ? "completed" : "sent",
+            status: finalized ? "completed" : approved ? "finalizing" : "sent",
             snapshotHash: "a".repeat(64),
             expiresAt: "2099-01-01T00:00:00Z",
             waiting: false,
@@ -527,6 +528,10 @@ test("public recipient: document review and explicit approval, no account requir
     page.getByRole("heading", { name: "Ditt godkännande är registrerat." }),
   ).toBeVisible();
   expect(approved).toBe(true);
+  await expect(page.getByText("Slutdokumentet framställs.", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("Slutdokumentet framställs.", { exact: true })).toBeVisible();
+  finalized = true;
   await page.reload();
   await expect(page.getByRole("heading",{name:"Avtalet är färdigt",exact:true})).toBeVisible();
   await expect(page.getByRole("button",{name:"Hämta bevisarkiv",exact:true})).toBeEnabled();
