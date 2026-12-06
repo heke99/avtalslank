@@ -528,8 +528,13 @@ test("public recipient: document review and explicit approval, no account requir
   const identityField = page.getByLabel("Personnummer (ÅÅÅÅMMDDNNNN) *", { exact: true });
   await identityField.pressSequentially("1990 01 01 0017");
   await expect(identityField).toHaveValue("1990 01 01 0017");
-  await identityField.fill("19900101-0017");
+  await identityField.fill("19900101-0018");
   await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Godkänn avtal", exact: true }).click();
+  await expect(identityField).toBeFocused();
+  await expect(identityField).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByRole("alert")).toHaveText("Ange ett giltigt personnummer med tolv siffror.");
+  await identityField.fill("19900101-0017");
   await page
     .getByRole("button", { name: "Godkänn avtal", exact: true })
     .click();
