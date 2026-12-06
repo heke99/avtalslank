@@ -36,7 +36,7 @@ export default function Signer() {
     [consent, setConsent] = useState(false),
     [reason, setReason] = useState(""),
     [declining, setDeclining] = useState(false),
-    [preview, setPreview] = useState<{ url: string; name: string } | null>(null),
+    [preview, setPreview] = useState<{ id: string; url: string; name: string } | null>(null),
     [downloadError, setDownloadError] = useState<{ id: string; message: string } | null>(null),
     [openingDocument, setOpeningDocument] = useState<string | null>(null),
     [documentError, setDocumentError] = useState<{ id: string; message: string } | null>(null),
@@ -119,19 +119,34 @@ export default function Signer() {
     let active=true,inFlight=false;const timer=setInterval(()=>{if(inFlight)return;inFlight=true;request("view").then(r=>r.json()).then(r=>{if(active){setData(r.data);setError('');}}).catch(e=>{if(active)showError(e);}).finally(()=>{inFlight=false;});},5000);
     return ()=>{active=false;clearInterval(timer);};
   },[data?.status,data?.recipient.status,data?.waiting]);
-  async function openDocument(doc: SignerData["documents"][number]) {
+  const previewClose = useRef<HTMLButtonElement>(null);
+  const previewOpener = useRef<HTMLButtonElement | null>(null);
+  const verifiedDocuments = useRef(new Map<string, Blob>());
+  useEffect(() => { previewClose.current?.focus(); }, [preview]);
+
+  async function openDocument(doc: SignerData["documents"][number], opener: HTMLButtonElement) {
     setOpeningDocument(doc.id);
     setDocumentError(null);
+    const key = JSON.stringify([data?.snapshotHash, doc.id, doc.sha256]);
     try {
-      const r = await request("document", { documentId: doc.id });
-      const bytes = new Uint8Array(await r.arrayBuffer());
-      if ((await sha256Hex(bytes)) !== doc.sha256)
-        throw Error("ORIGINAL_CHANGED");
-      setPreview({
-        url: URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })),
-        name: doc.name,
-      });
-      setSeen((s) => (s.includes(doc.id) ? s : [...s, doc.id]));
+      let blob = verifiedDocuments.current.get(key);
+      if (!blob) {
+        const response = await request("document", { documentId: doc.id });
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if ((await sha256Hex(bytes)) !== doc.sha256) throw Error("ORIGINAL_CHANGED");
+        blob = new Blob([bytes], { type: "application/pdf" });
+        if (blob.size <= 10 * 1024 * 1024) {
+          const cache = verifiedDocuments.current;
+          if (cache.size >= 2) {
+            const oldest = cache.keys().next().value;
+            if (oldest !== undefined) cache.delete(oldest);
+          }
+          cache.set(key, blob);
+        }
+      }
+      previewOpener.current = opener;
+      setPreview({ id: doc.id, url: URL.createObjectURL(blob), name: doc.name });
+      setSeen(current => current.includes(doc.id) ? current : [...current, doc.id]);
     } catch (e) {
       setDocumentError({ id: doc.id, message: friendlyError((e as Error).message) });
     } finally {
@@ -299,7 +314,8 @@ export default function Signer() {
                 <>
                   <h2>1. Läs dokumenten</h2>
                   {data.documents.map((doc) => (
-                    <div className="list-row" key={doc.id}>
+                    <React.Fragment key={doc.id}>
+                    <div className="list-row">
                       <span className="grow">
                         <strong>{doc.name}</strong>
                         <small>
@@ -311,20 +327,23 @@ export default function Signer() {
                         className="secondary"
                         disabled={busy || openingDocument !== null}
                         aria-label={`Öppna dokument ${doc.name}`}
-                        onClick={() => openDocument(doc)}
+                        onClick={event => openDocument(doc, event.currentTarget)}
                       >
                         {openingDocument === doc.id ? "Öppnar…" : "Öppna dokument"}
                       </button>
                     </div>
+                    {preview?.id === doc.id && (
+                      <div className="pdf-preview">
+                        <button type="button" className="secondary" ref={previewClose}
+                          onClick={() => { setPreview(null); previewOpener.current?.focus(); }}>
+                          Stäng förhandsvisning av {preview.name}
+                        </button>
+                        <iframe title={preview.name} src={preview.url} />
+                        <a href={preview.url} download={preview.name}>Hämta {preview.name}</a>
+                      </div>
+                    )}
+                    </React.Fragment>
                   ))}
-                  {preview && (
-                    <div className="pdf-preview">
-                      <iframe title={preview.name} src={preview.url} />
-                      <a href={preview.url} download={preview.name}>
-                        Hämta {preview.name}
-                      </a>
-                    </div>
-                  )}
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
