@@ -997,7 +997,7 @@ test("PDF template fields are placed, filled and exported in the agreement PDF",
  await canvas.click({position:{x:bounds.width*0.3,y:bounds.height*0.4}});
  await page.getByRole('button',{name:'Spara PDF-mall'}).click();
  await page.getByRole('button',{name:'Använd mall'}).click();
- await page.getByLabel('Förnamn',{exact:true}).fill('Anna');
+ await page.getByLabel('Förnamn · sida 1',{exact:true}).fill('Anna');
  await expect(page.locator('.placed-field')).toHaveText('Anna');
  await page.getByRole('button',{name:'Skapa avtal med ifylld PDF'}).click();
  await expect(page.getByRole('heading',{name:'Kundmall',exact:true})).toBeVisible();
@@ -1216,10 +1216,10 @@ test("overview shows finalizing agreements and opens the full unfiltered list", 
   }]);
   await expect(page.locator(".stat").filter({ hasText: "Slutdokument framställs" }).locator("strong")).toHaveText("1");
   await page.getByRole("button", { name: "Avtal", exact: true }).click();
-  await page.getByLabel("Sök avtal").fill("Förra sökningen");
+  await page.getByLabel("Sök på avtalstitel").fill("Förra sökningen");
   await page.getByRole("button", { name: "Översikt", exact: true }).click();
   await page.getByRole("button", { name: "Visa alla" }).click();
-  await expect(page.getByLabel("Sök avtal")).toHaveValue("");
+  await expect(page.getByLabel("Sök på avtalstitel")).toHaveValue("");
   await expect(page.getByRole("button", { name: "Öppna Färdigställs" })).toBeVisible();
 });
 
@@ -1251,10 +1251,10 @@ test("agreement filters reset when switching companies", async ({ page }) => {
   });
   await page.reload();
   await page.getByRole("button", { name: "Avtal", exact: true }).click();
-  await page.getByLabel("Sök avtal").fill("Avtal i A");
+  await page.getByLabel("Sök på avtalstitel").fill("Avtal i A");
   await page.getByLabel("Filtrera avtal efter status").selectOption("draft");
   await page.getByRole("button", { name: "Välj arbetsyta" }).click();await page.getByLabel("Aktivt företag").selectOption(otherOrg);
-  await expect(page.getByLabel("Sök avtal")).toHaveValue("");
+  await expect(page.getByLabel("Sök på avtalstitel")).toHaveValue("");
   await expect(page.getByLabel("Filtrera avtal efter status")).toHaveValue("");
   await expect(page.getByRole("button", { name: "Öppna Avtal i B" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Öppna Avtal i A" })).toHaveCount(0);
@@ -1605,4 +1605,268 @@ test("field step explains when the uploaded PDF is awaiting its scan", async ({ 
   await page.getByRole("button", { name: /Uppgifter/ }).click();
   await expect(page.getByText("Dokumentkontrollen pågår. Fält kan läggas till när en PDF har godkänts.")).toBeVisible();
   await expect(page.getByText("Ladda upp en PDF i dokumentsteget.", { exact: false })).toHaveCount(0);
+});
+
+test("choosing a saved contact only fills the shared recipient form", async ({ page }) => {
+  await workspace(page, [{
+    id: editorEnvelopeId, organization_id: org, title: "Kontaktavtal", status: "draft",
+    generation: 1, updated_at: "2026-11-15T23:30:00Z",
+  }]);
+  await page.route("**/rest/v1/al_contacts?**", route => route.fulfill({
+    json: [{ id: "saved", name: "Sparad kontakt", email: "saved@example.invalid" }],
+  }));
+  const writes: unknown[] = [];
+  page.on("request", r => {
+    if (new URL(r.url()).pathname.endsWith("/al_add_recipient")) writes.push(r.postDataJSON());
+  });
+  await page.getByRole("button", { name: "Öppna Kontaktavtal" }).click();
+  await page.getByRole("button", { name: "Till mottagare" }).click();
+  await page.getByLabel("Fyll i från sparad kontakt").selectOption("saved");
+  const form = page.locator(".recipient-form");
+  await expect(form.getByLabel("Namn", { exact: true })).toHaveValue("Sparad kontakt");
+  await expect(form.getByLabel("E-post", { exact: true })).toHaveValue("saved@example.invalid");
+  await expect(form.getByLabel("Signeringsmetod")).toHaveValue("email_approval");
+  expect(writes).toHaveLength(0);
+  await form.getByRole("button", { name: "Lägg till mottagare", exact: true }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toMatchObject({ p_method: "email_approval", p_email: "saved@example.invalid" });
+});
+
+test("draft fields are locked until the save response arrives", async ({ page }) => {
+  const draft = {
+    id: editorEnvelopeId, organization_id: org, title: "Sparat avtal", message: "",
+    status: "draft", generation: 1, sequential: false, expires_days: 14, updated_at: "2026-11-15T23:30:00Z",
+  };
+  await workspace(page, [draft]);
+  let pending = false;
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/rest/v1/rpc/al_save_draft", async route => {
+    const body = route.request().postDataJSON();
+    pending = true;
+    await wait;
+    return route.fulfill({ json: { ...draft, title: body.p_title, generation: 2 } });
+  });
+  await page.getByRole("button", { name: "Öppna Sparat avtal" }).click();
+  await page.getByRole("button", { name: /Uppgifter/ }).click();
+  await page.getByLabel("Avtalets namn").fill("Ny rubrik");
+  await page.getByRole("button", { name: "Spara och granska" }).click();
+  await expect.poll(() => pending).toBe(true);
+  await expect(page.getByLabel("Avtalets namn")).toBeDisabled();
+  await expect(page.getByLabel("Meddelande", { exact: true })).toBeDisabled();
+  await expect(page.getByLabel("Giltighetstid efter utskick (dagar)")).toBeDisabled();
+  await expect(page.getByLabel("Signera i angiven turordning")).toBeDisabled();
+  release();
+  await expect(page.getByRole("heading", { name: "Ny rubrik" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "En sista kontroll." })).toBeVisible();
+});
+
+test("recipient read failure preserves the loaded PDF and offers a local retry", async ({ page }) => {
+  await workspace(page, [{
+    id: editorEnvelopeId, organization_id: org, title: "Läsprov", status: "draft",
+    generation: 1, updated_at: "2026-11-15T23:30:00Z",
+  }], [], [], [{ id: editorDocId, name: "Korrekt dokument.pdf", status: "ready", byte_size: 100 }]);
+  let broken = true;
+  await page.route("**/rest/v1/al_recipients?**", route => broken
+    ? route.fulfill({ status: 400, json: { message: "READ_FAILED" } })
+    : route.fulfill({ json: [{
+      id: editorRecipientId, name: "Hämtad mottagare", email: "reader@example.invalid",
+      method: "email_approval", position: 1, status: "pending",
+    }] }));
+  await page.getByRole("button", { name: "Öppna Läsprov" }).click();
+  await expect(page.getByText("Korrekt dokument.pdf", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Till mottagare" }).click();
+  await expect(page.getByRole("alert")).toContainText("Mottagarna kunde inte läsas in");
+  broken = false;
+  await page.getByRole("button", { name: "Hämta mottagare igen" }).click();
+  await expect(page.getByText("Hämtad mottagare", { exact: true })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("PDF template replacement shows a preview and can preserve placed fields", async ({ page }) => {
+  await workspace(page);
+  await page.getByRole("button", { name: "Mallar", exact: true }).click();
+  await page.getByRole("button", { name: "Ny PDF-mall" }).click();
+  const { PDFDocument } = await import("pdf-lib");
+  const pdf = await PDFDocument.create();
+  pdf.addPage([600, 800]);
+  const bytes = Buffer.from(await pdf.save());
+  const fileInput = page.getByLabel("Mallens PDF", { exact: true });
+  await fileInput.setInputFiles({ name: "Original.pdf", mimeType: "application/pdf", buffer: bytes });
+  await page.getByRole("button", { name: "Lägg till fält" }).click();
+  await page.getByLabel("Fältnamn").fill("Bevarat fält");
+  await fileInput.setInputFiles({ name: "Ersättning.pdf", mimeType: "application/pdf", buffer: bytes });
+  const confirmation = page.getByRole("status").filter({ hasText: "Byte till Ersättning.pdf" });
+  await expect(confirmation).toContainText("1 placerade fält");
+  await expect(confirmation.getByLabel("PDF-sida 1")).toBeVisible();
+  await confirmation.getByRole("button", { name: "Behåll nuvarande PDF och fält" }).click();
+  await expect(page.getByLabel("Fältnamn")).toHaveValue("Bevarat fält");
+  await fileInput.setInputFiles({ name: "Ersättning.pdf", mimeType: "application/pdf", buffer: bytes });
+  await page.getByRole("button", { name: "Byt PDF och ta bort fälten" }).click();
+  await expect(page.getByLabel("Fältnamn")).toHaveCount(0);
+});
+
+test("saved PDF template retries its file and reopens from the version returned by save", async ({ page }) => {
+  const template = { ...editorTemplate, pdf_path: org + "/templates/test.pdf" };
+  await workspace(page, [], [], [template]);
+  const { PDFDocument } = await import("pdf-lib");
+  const pdf = await PDFDocument.create();
+  pdf.addPage([600, 800]);
+  const bytes = Buffer.from(await pdf.save());
+  let downloads = 0;
+  let reads = 0;
+  const versions: number[] = [];
+  await page.route("**/storage/v1/object/al-documents/**", route => ++downloads === 1
+    ? route.fulfill({ status: 400, json: { message: "DOWNLOAD_FAILED" } })
+    : route.fulfill({ body: bytes, contentType: "application/pdf" }));
+  await page.route("**/rest/v1/rpc/al_save_pdf_template", route => {
+    const body = route.request().postDataJSON();
+    versions.push(body.p_version);
+    return route.fulfill({ json: { ...template, name: body.p_name, version: body.p_version + 1 } });
+  });
+  await page.getByRole("button", { name: "Mallar", exact: true }).click();
+  await page.getByRole("button", { name: "Redigera Kunduppgifter" }).click();
+  await page.getByLabel("Mallnamn").fill("Uppdaterad mall");
+  await page.getByRole("button", { name: "Försök hämta PDF igen" }).click();
+  await expect(page.getByLabel("PDF-sida 1")).toBeVisible();
+  await expect(page.getByLabel("Mallnamn")).toHaveValue("Uppdaterad mall");
+  await page.route("**/rest/v1/al_templates?**", route => {
+    reads++;
+    return route.fulfill({ status: 400, json: { message: "READ_FAILED" } });
+  });
+  await page.getByRole("button", { name: "Spara PDF-mall" }).click();
+  await page.getByRole("button", { name: "Redigera Uppdaterad mall" }).click();
+  await page.getByRole("button", { name: "Spara PDF-mall" }).click();
+  await expect.poll(() => versions).toEqual([3, 4]);
+  expect(reads).toBe(0);
+});
+
+test("PDF values navigate to their page and long text is marked on the correct field", async ({ page }) => {
+  const template = {
+    ...editorTemplate, pdf_path: org + "/templates/test.pdf",
+    fields: [0, 1].map(page => ({
+      ...editorTemplate.fields[0], id: `legacy-field-${page}`, label: "Referens", width: 0.1, page,
+    })),
+  };
+  await workspace(page, [], [], [template]);
+  const { PDFDocument } = await import("pdf-lib");
+  const pdf = await PDFDocument.create();
+  pdf.addPage([600, 800]);
+  pdf.addPage([600, 800]);
+  const bytes = Buffer.from(await pdf.save());
+  await page.route("**/storage/v1/object/al-documents/**", route => route.fulfill(
+    route.request().method() === "GET" ? { body: bytes, contentType: "application/pdf" } : { json: { Key: "stored" } }));
+  await page.getByRole("button", { name: "Mallar", exact: true }).click();
+  await page.getByRole("button", { name: "Använd mall" }).click();
+  const first = page.getByLabel("Referens · sida 1", { exact: true });
+  const second = page.getByLabel("Referens · sida 2", { exact: true });
+  await first.fill("För lång ".repeat(20));
+  await second.fill("A12");
+  await expect(page.getByLabel("Mallens PDF-sida")).toHaveValue("1");
+  await expect(page.locator(".placed-field")).toHaveText("A12");
+  await second.fill("");
+  await expect(page.locator(".placed-field")).toHaveCount(0);
+  await page.getByRole("button", { name: "Skapa avtal med ifylld PDF" }).click();
+  await expect(first).toHaveAttribute("aria-invalid", "true");
+  await expect(first).toBeFocused();
+  await expect(page.getByLabel("Mallens PDF-sida")).toHaveValue("0");
+  await first.fill("B12");
+  await page.getByRole("button", { name: "Skapa avtal med ifylld PDF" }).click();
+  await expect(page.getByRole("heading", { name: "Kunduppgifter", exact: true })).toBeVisible();
+});
+
+test("PDF draft retry reuses one draft and does not upload the file again after storage succeeds", async ({ page }) => {
+  const template = { ...editorTemplate, pdf_path: org + "/templates/test.pdf" };
+  await workspace(page, [], [], [template]);
+  const { PDFDocument } = await import("pdf-lib");
+  const pdf = await PDFDocument.create();
+  pdf.addPage([600, 800]);
+  const bytes = Buffer.from(await pdf.save());
+  let drafts = 0;
+  let uploads = 0;
+  const registrations: unknown[] = [];
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/rest/v1/rpc/al_save_draft", async route => {
+    drafts++;
+    await wait;
+    return route.fulfill({ json: {
+      id: editorEnvelopeId, organization_id: org, title: "Testutkast", generation: 1,
+      status: "draft", updated_at: "2026-11-15T23:30:00Z",
+    } });
+  });
+  await page.route("**/storage/v1/object/al-documents/**", route => {
+    if (route.request().method() === "GET") return route.fulfill({ body: bytes, contentType: "application/pdf" });
+    uploads++;
+    return uploads === 1 ? route.fulfill({ status: 400, json: { message: "UPLOAD_FAILED" } })
+      : route.fulfill({ json: { Key: "stored" } });
+  });
+  await page.route("**/rest/v1/rpc/al_register_document", route => {
+    registrations.push(route.request().postDataJSON());
+    return registrations.length === 1 ? route.fulfill({ status: 400, json: { message: "REGISTER_FAILED" } })
+      : route.fulfill({ json: { id: editorDocId, name: "Testutkast.pdf", status: "pending_scan" } });
+  });
+  await page.getByRole("button", { name: "Mallar", exact: true }).click();
+  await page.getByRole("button", { name: "Använd mall" }).click();
+  const title = page.getByLabel("Avtalets namn");
+  const value = page.getByLabel("Kundnamn · sida 1", { exact: true });
+  await title.fill("Testutkast");
+  await value.fill("A12");
+  await page.getByRole("button", { name: "Skapa avtal med ifylld PDF" }).click();
+  await expect.poll(() => drafts).toBe(1);
+  await expect(title).toBeDisabled();
+  await expect(value).toBeDisabled();
+  release();
+  const retry = page.getByRole("button", { name: "Försök ladda upp igen" });
+  await expect(retry).toBeEnabled();
+  await expect(value).toHaveValue("A12");
+  await retry.click();
+  await expect.poll(() => registrations.length).toBe(1);
+  await expect(retry).toBeEnabled();
+  await retry.click();
+  await expect(page.getByRole("heading", { name: "Testutkast", exact: true })).toBeVisible();
+  expect(drafts).toBe(1);
+  expect(uploads).toBe(2);
+  expect(registrations[0]).toEqual(registrations[1]);
+});
+
+test("activity lists distinguish agreements completed at the same time", async ({ page }) => {
+  const secondId = "feee3333-3333-4333-8333-333333333333";
+  const updated = "2026-11-16T10:00:00Z";
+  await workspace(page, [editorEnvelopeId, secondId].map((id, index) => ({
+    id, organization_id: org, title: `Avtal ${index + 1}`, status: "completed", generation: 1, updated_at: updated,
+  })));
+  await page.route("**/rest/v1/rpc/al_activity", route => route.fulfill({
+    json: [editorEnvelopeId, secondId].map((id, index) => ({
+      id: String(index), envelope_id: id, kind: "envelope.completed", created_at: updated,
+    })),
+  }));
+  await page.getByRole("button", { name: "Företag & team" }).click();
+  await page.getByRole("tab", { name: "Aktivitetslogg" }).click();
+  await expect(page.getByText(`Avtal 1 · Referens ${editorEnvelopeId}`)).toBeVisible();
+  await expect(page.getByText(`Avtal 2 · Referens ${secondId}`)).toBeVisible();
+});
+
+test("evidence packages have safe distinct filenames for equal agreement titles", async ({ page }) => {
+  const secondId = "feee3333-3333-4333-8333-333333333333";
+  const title = "Årsavtal / " + "långt namn ".repeat(11).trim();
+  await workspace(page, [editorEnvelopeId, secondId].map(id => ({
+    id, organization_id: org, title, status: "completed", generation: 1, updated_at: "2026-11-16T10:00:00Z",
+  })));
+  await page.route("**/v1/envelopes/*/final?**", route => route.fulfill({
+    body: "fake archive", contentType: "application/zip",
+  }));
+  const files: string[] = [];
+  for (const id of [editorEnvelopeId, secondId]) {
+    await page.locator(`[data-return-agreement="${id}"]`).click();
+    const download = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Hämta dokument och bevispaket" }).click();
+    files.push((await download).suggestedFilename());
+    await page.getByRole("button", { name: "Tillbaka till översikt" }).click();
+  }
+  expect(new Set(files).size).toBe(2);
+  for (const file of files) {
+    expect(file).toMatch(/^Årsavtal _ .*?-bevispaket-[a-z0-9]{12}\.zip$/);
+    expect(file.length).toBeLessThan(140);
+  }
 });
