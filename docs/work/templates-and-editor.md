@@ -33,3 +33,25 @@ Vercel **dpl_GY432JRRjCeZqT4F2Tyhwk6DNgHH** READY at that code; stable URL https
 All ten scoped parts complete, with additional unsaved-field navigation protection. Donor projects, engineering baseline, runtime credentials, original avtalslank.se/OPS DNS, provider capabilities and billing gates are unchanged. No BankID/Freja signature, email delivery, charge or real customer acceptance was performed. Dedicated runtime/scanner/sender provisioning, controlled real registration/signing verification and processor/retention annexes remain required before the externally integrated signing release.
 
 Next exact work: complete dedicated runtime and sender provisioning and real Auth/signing acceptance tests when their credentials are available. Keep actual copied field values authoritative; consider reusable document assets separately from this field-template feature. Do not infer paid access or verified signing from template metadata.
+
+## PDF-mallar och fältredigering
+
+| Fynd | Rättning |
+| --- | --- |
+| 1. Samtidiga inskick i PDF-redigeraren kan starta dubbla sparningar | Formuläret låses innan första anropet. |
+| 2. Ett inskick kan använda föregående PDF medan en ersättningsfil kontrolleras | Inskicket spärras under filläsningen. |
+| 3. En äldre filläsning kan ersätta en nyare PDF | Endast senaste filvalet får uppdatera redigeraren. |
+| 4. En filläsning som fastnar kan blockera redigeraren | Läsningen har tidsgräns. |
+| 5. En tom fil behöver först skickas till PDF-tolkningen för att upptäckas | Tomma PDF-filer avvisas innan tolkningen. |
+| 6. Ett namn som bara innehåller blanksteg kan lämnas till servern | Mallnamnet trimmas och valideras före sparning. |
+| 7. Ett byte av PDF kan lämna tidigare uppladdningsreferens kvar | Byte rensar referensen till den förra källfilen. |
+| 8. En väntande ersättningsfil eller återupptagbar uppladdning kan försvinna vid navigering utan varning | Dessa tillstånd räknas in bland osparade ändringar. |
+| 9. Långsam PDF-kontroll visar bara att knappen är upptagen | Vyn visar om PDF:en förbereds, laddas upp, kontrolleras eller sparas. |
+| 10. Ett ofullständigt sparbesked kan stänga PDF-redigeraren som om mallen sparats | Sparbeskedet kontrolleras mot PDF-sökvägen och mallversionen. |
+| 11. Det är svårt att hitta och välja ett placerat fält på en annan sida med tangentbordet | Fältväljaren öppnar sidan där fältet finns. |
+| 12. Fält kan ändras medan beslut om att ersätta PDF:en väntar | Placering och fältredigering pausas tills filvalet är avgjort. |
+| 13. Samtidiga inskick i fältmallsdialogen kan köra samma ändring flera gånger | Dialogens åtgärder har ett omedelbart anropslås. |
+| 14. Fältmallen kan redigeras medan den skickade versionen sparas | Formuläret låses tills begäran har fått besked. |
+| 15. Fältmallsdialogen tillåter fler fält än servern kan spara | Vyn stoppar nya fält vid gränsen 200. |
+
+Webbläsarproven använder syntetiska PDF-filer och kontrollerade lagrings- och API-svar.

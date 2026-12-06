@@ -3719,3 +3719,72 @@ test("changing an agreement filter discards an in-flight signed detail read", as
   await expect(page.getByRole("heading",{name:"Alla avtal",exact:true})).toBeVisible();
   await expect(page.getByRole("heading",{name:"Försenad detalj",exact:true})).toHaveCount(0);
 });
+
+test("latest PDF selection wins when earlier template file reading finishes late", async ({page}) => {
+  await workspace(page);
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = async function() {
+      if (this.name === "Äldre.pdf") await new Promise<void>(resolve => {Object.assign(window, {releaseTemplatePdf:resolve});});
+      return read.call(this);
+    };
+  });
+  const {PDFDocument} = await import("pdf-lib");
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const buffer = Buffer.from(await pdf.save());
+  await page.getByRole("button",{name:"Mallar",exact:true}).click();
+  await page.getByRole("button",{name:"Ny PDF-mall"}).click();
+  const picker = page.getByLabel("Mallens PDF",{exact:true});
+  await picker.setInputFiles({name:"Äldre.pdf",mimeType:"application/pdf",buffer});
+  await page.waitForFunction(() => "releaseTemplatePdf" in window);
+  await picker.setInputFiles({name:"Aktuell.pdf",mimeType:"application/pdf",buffer});
+  await expect(page.getByText("Aktiv PDF: Aktuell.pdf")).toBeVisible();
+  await page.evaluate(async () => {
+    (window as unknown as {releaseTemplatePdf:() => void}).releaseTemplatePdf();
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
+  await expect(page.getByText("Aktiv PDF: Aktuell.pdf")).toBeVisible();
+  await expect(page.getByLabel("Mallnamn")).toHaveValue("Aktuell");
+});
+
+test("field template save locks the form and ignores a simultaneous second submission", async ({page}) => {
+  await workspace(page,[],[],[editorTemplate]);
+  let saves = 0;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {release=resolve;});
+  await page.route("**/rest/v1/rpc/al_save_template", async route => {
+    saves++;
+    await gate;
+    return route.fulfill({json:{...editorTemplate,version:4,name:"En uppdaterad mall"}});
+  });
+  await page.getByRole("button",{name:"Mallar",exact:true}).click();
+  await page.getByRole("button",{name:/Kunduppgifter/}).click();
+  const dialog = page.getByRole("dialog",{name:"Redigera fältmall"});
+  await dialog.getByLabel("Mallnamn").fill("En uppdaterad mall");
+  await dialog.locator("form").evaluate((form:HTMLFormElement) => {
+    form.requestSubmit();
+    form.requestSubmit();
+  });
+  await expect(dialog.getByLabel("Mallnamn")).toBeDisabled();
+  await expect.poll(() => saves).toBe(1);
+  release();
+  await expect(dialog).toHaveCount(0);
+  expect(saves).toBe(1);
+});
+
+test("PDF template field chooser switches to the selected field page", async ({page}) => {
+  const {PDFDocument} = await import("pdf-lib");
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  pdf.addPage();
+  await workspace(page,[],[],[{...editorTemplate,pdf_path:org+"/templates/choose.pdf",
+    fields:[editorTemplate.fields[0],{...editorTemplate.fields[0],id:"second-page-field",label:"Fält på andra sidan",page:1}]}]);
+  const buffer = Buffer.from(await pdf.save());
+  await page.route("**/storage/v1/object/al-documents/**", route => route.fulfill({body:buffer,contentType:"application/pdf"}));
+  await page.getByRole("button",{name:"Mallar",exact:true}).click();
+  await page.getByRole("button",{name:"Redigera Kunduppgifter"}).click();
+  await page.getByLabel("Välj placerat mallfält").selectOption("second-page-field");
+  await expect(page.getByLabel("Mallens PDF-sida")).toHaveValue("1");
+  await expect(page.getByLabel("Fältnamn",{exact:true})).toHaveValue("Fält på andra sidan");
+});

@@ -2314,8 +2314,11 @@ function Templates({
     [open, setOpen] = useState(false),[query,setQuery]=useState(""),[sort,setSort]=useState("name");
   const [pdfEditor,setPdfEditor]=useState<{template?:PdfTemplate;useTemplate:boolean}>();
   const [busy, setBusy] = useState(false);
+  const actionPending = useRef(false);
   const [templateNotice, setTemplateNotice] = useState("");
   async function saveTemplateAction(operation: () => Promise<unknown>) {
+    if (actionPending.current) return;
+    actionPending.current = true;
     setBusy(true);
     setTemplateNotice("");
     try {
@@ -2325,6 +2328,7 @@ function Templates({
     } catch (error) {
       setTemplateNotice(displayError(error));
     } finally {
+      actionPending.current = false;
       setBusy(false);
     }
   }
@@ -2352,7 +2356,7 @@ function Templates({
   if(pdfEditor)return <section className="panel detail-panel">
     <button type="button" className="back-button" onClick={()=>{if(!pdfDirty||confirm("Vill du lämna PDF-mallen och kasta osparade ändringar?"))setPdfEditor(undefined);}}>Tillbaka till mallar</button>
     <h2>{pdfEditor.useTemplate?"Fyll i PDF-mallen":pdfEditor.template?"Redigera PDF-mall":"Ny PDF-mall"}</h2>
-    <PdfTemplateEditor orgId={orgId} template={pdfEditor.template} useTemplate={pdfEditor.useTemplate}
+    <PdfTemplateEditor key={JSON.stringify([orgId,pdfEditor.template?.id,pdfEditor.template?.version,pdfEditor.useTemplate])} orgId={orgId} template={pdfEditor.template} useTemplate={pdfEditor.useTemplate}
       onDirty={handlePdfDirty} onCreate={createFromPdf} onSaved={saved=>{onPdfSaved(saved);setPdfEditor(undefined);}}/>
   </section>;
   const shown=templateList(templates,query,sort);
@@ -2373,7 +2377,7 @@ function Templates({
           Ny fältmall
         </button>
       </div>
-      <div className="template-filters"><label>Sök mall<input value={query} onChange={ev=>setQuery(ev.target.value)} placeholder="Namn, etikett eller mottagarroll"/></label><label>Sortera mallar<select aria-label="Sortera mallar" value={sort} onChange={ev=>setSort(ev.target.value)}><option value="name">Namn A–Ö</option><option value="fields">Flest fält</option><option value="version">Högst version</option></select></label><p>{shown.length} av {templates.length} mallar</p></div>
+      <div className="template-filters"><label>Sök mall<input type="search" maxLength={160} value={query} onChange={ev=>setQuery(ev.target.value)} placeholder="Namn, etikett eller mottagarroll"/></label><label>Sortera mallar<select aria-label="Sortera mallar" value={sort} onChange={ev=>setSort(ev.target.value)}><option value="name">Namn A–Ö</option><option value="fields">Flest fält</option><option value="version">Högst version</option></select></label><p aria-live="polite">{shown.length} av {templates.length} mallar</p></div>
       <section className="panel">
         {!templates.length ? (
           <Empty
@@ -2438,7 +2442,7 @@ function Templates({
                     validateTemplateFields(fields);
                     await rpc("al_save_template", {
                       p_org: orgId,
-                      p_name: (editing.name + " – kopia").slice(0, 160),
+                      p_name: (name.trim() + " – kopia").slice(0, 160),
                       p_fields: fields,
                     });
 
@@ -2451,7 +2455,7 @@ function Templates({
                 className="secondary"
                 disabled={busy}
                 onClick={() => {
-                  if (!window.confirm(`Vill du ta bort fältmallen ”${editing.name}”?`)) return;
+                  if (actionPending.current || !window.confirm(`Vill du ta bort fältmallen ”${editing.name}”?`)) return;
                   void saveTemplateAction(async () => {
                     await rpc("al_delete_template", {
                       p_org: orgId,
@@ -2470,10 +2474,11 @@ function Templates({
             onSubmit={(ev) => {
               ev.preventDefault();
               saveTemplateAction(async () => {
+                if (name.trim().length < 2) throw Error("TEMPLATE_NAME_REQUIRED");
                 validateTemplateFields(fields);
                 await rpc("al_save_template", {
                   p_org: orgId,
-                  p_name: name,
+                  p_name: name.trim(),
                   p_fields: fields,
                   p_id: editing?.id ?? null,
                   p_version: editing?.version ?? null,
@@ -2482,6 +2487,7 @@ function Templates({
               });
             }}
           >
+            <fieldset disabled={busy} className="template-form-controls">
             <label>
               Mallnamn
               <input
@@ -2497,7 +2503,7 @@ function Templates({
                 <label>
                   Etikett
                   <input
-                    value={f.label}
+                    value={f.label} required maxLength={120}
                     onChange={(e) =>
                       setFields(
                         fields.map((v, j) =>
@@ -2554,9 +2560,10 @@ function Templates({
             <button
               type="button"
               className="secondary"
+              disabled={busy || fields.length >= 200}
               onClick={() =>
-                setFields([
-                  ...fields,
+                setFields(current => current.length >= 200 ? current : [
+                  ...current,
                   {
                     id: crypto.randomUUID(),
                     label: "Nytt fält",
@@ -2580,8 +2587,9 @@ function Templates({
               underlag ska inte ändras.
             </p>
             <button className="primary full" disabled={busy}>
-              Spara fältmall
+              {busy ? "Bearbetar fältmall…" : "Spara fältmall"}
             </button>
+            </fieldset>
           </form>
         </Modal>
       )}
