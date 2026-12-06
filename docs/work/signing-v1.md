@@ -205,3 +205,16 @@ Fyra databasmigreringar behövs före uppdatering av webben, API:t och workern.
 Databasmigreringen lägger till separata statusar för dokumentkontroll och publiceringstid för nya slutdokument. Äldre workers stöds under utrullningen.
 
 Ett kompletterande databasprov verifierar att arbetsytans avtal måste matcha vid läsning av en låst offert. Det provar också leveranshistoriken mot databasen och kontrollerar att läsning av avtalsunderlag, leveranser och slutdokument undviker lås för skrivning.
+
+### Tionde omgången
+
+| Fynd | Rättning och prov |
+| --- | --- |
+| 3DEC-05 | PDF-raden markeras öppnad efter lyckad rendering. Vid renderingsfel kan mottagaren hämta den redan integritetskontrollerade filen. |
+| 3DEC-07, 3DEC-26, 3DEC-56, AL-02 | Mottagaren kan läsa sitt eget registrerade svar efter avtalsfrist eller en annan mottagares nekande i den avgränsade statusvyn. Ett uttömt slutjobb visas separat, och avsändarens omstart behåller svaren. |
+| 3DEC-66, 3DEC-67 | Edge strömmar ZIP-filen och skickar byteintervall vidare till lagringen. Webben hämtar en kortlivad adress innan den startar arkivhämtning i webbläsaren. Databasprovet kontrollerar arbetsyta, signeringslänk, SHA-256 och delvis hämtning med simulerad lagring. |
+| 3DEC-39, AL-03, AL-04 | Rensningskön låser varje batch och prioriterar filer som ännu inte har provats. Testet täcker övergivna objekt, registrerade och publicerade filer, aktiv slutlease och 25 köade rader. |
+| AL-29 | Ett äldre svar får inte flytta ett färdigställt avtal bakåt och dölja nedladdningen. |
+| AL-11, AL-24, AL-27, AL-43 | Befintlig rättning verifierad för idempotent avbrytning, atomisk borttagning av fältreferenser, tidiga filgränser och begripligt svar vid ogiltigt kalenderdatum. |
+
+Två migreringar behövs före webben, API:t och workern. Minnesprovet för stora slutjobb fortsätter under 3DEC-65.
