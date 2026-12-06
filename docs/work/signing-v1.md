@@ -155,3 +155,15 @@ Den här omgången ändrar webben. Riktade Chromium-prov använder simulerade sv
 | UI-72, UI-73, UI-77 | PDF-motorn pekar ut fältet vid textfel, förhandsvisningen utelämnar tomma värden och äldre mall-ID:n mappas till interna renderings-ID:n. |
 
 Alla 15 källposter har riktade Chromium-scenarier med simulerade svar. Ingen ny migration behövs.
+
+### Sjätte omgången
+
+| Fynd | Rättning och verifiering |
+| --- | --- |
+| UI-25 | En versionskonflikt hämtar hela avtalsutkastet. Ändringar i olika fält bevaras och ändringar i samma fält kräver ett aktivt val. |
+| UI-35, UI-39 | Fältsteget återanvänder den senast öppnade PDF:en inom samma avtal. Ett äldre svar kan inte ersätta en nyare webhooklista. |
+| UI-37, UI-43, UI-44, UI-45 | Sparade supportanteckningar bekräftas även om listan inte kan läsas. Återföring uppdaterar API-panel och bolagsrad. Bolagsåtgärder behåller aktiv sökning och sida. Motivering krävs innan åtgärderna aktiveras. |
+| UI-38, UI-46, UI-47, UI-48 | Betalperioder använder svensk tid. Betalningsanslutningarna har separat återförsök. Ett sparat prisupplägg syns även när katalogen inte kan läsas. Nytt paket återställer formuläret. |
+| 3DEC-68, 3DEC-78, 3DEC-80, 3DEC-81, 3DEC-83 | Ifyllda PDF-filer över 10 MB stoppas innan utkastet skapas. Dokumentfält kan läsas in igen. Mallfält kan flyttas till en annan sida och placeras med tangentbord. Stängd mobilmeny hoppas över vid tabbning. |
+
+Omgångens 16 källposter provas med Chromium och simulerade serversvar. Ingen ny migration. Ändringen i editorpaketet breddar en typgräns utan att ändra kommandots beteende.
