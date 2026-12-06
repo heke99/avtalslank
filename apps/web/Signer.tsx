@@ -36,7 +36,9 @@ export default function Signer() {
     [consent, setConsent] = useState(false),
     [reason, setReason] = useState(""),
     [declining, setDeclining] = useState(false),
-    [preview, setPreview] = useState<string | null>(null),
+    [preview, setPreview] = useState<{ url: string; name: string } | null>(null),
+    [openingDocument, setOpeningDocument] = useState<string | null>(null),
+    [documentError, setDocumentError] = useState<{ id: string; message: string } | null>(null),
     [seen, setSeen] = useState<string[]>([]),
     [done, setDone] = useState("");
   const [signedName,setSignedName]=useState(""),[personalNumber,setPersonalNumber]=useState("");
@@ -103,7 +105,7 @@ export default function Signer() {
   }, [token]);
   useEffect(
     () => () => {
-      if (preview) URL.revokeObjectURL(preview);
+      if (preview) URL.revokeObjectURL(preview.url);
     },
     [preview],
   );
@@ -113,21 +115,22 @@ export default function Signer() {
     return ()=>{active=false;clearInterval(timer);};
   },[data?.status,data?.recipient.status]);
   async function openDocument(doc: SignerData["documents"][number]) {
-    setBusy(true);
-    setError("");
+    setOpeningDocument(doc.id);
+    setDocumentError(null);
     try {
       const r = await request("document", { documentId: doc.id });
       const bytes = new Uint8Array(await r.arrayBuffer());
       if ((await sha256Hex(bytes)) !== doc.sha256)
         throw Error("ORIGINAL_CHANGED");
-      setPreview(
-        URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })),
-      );
+      setPreview({
+        url: URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })),
+        name: doc.name,
+      });
       setSeen((s) => (s.includes(doc.id) ? s : [...s, doc.id]));
     } catch (e) {
-      showError(e);
+      setDocumentError({ id: doc.id, message: friendlyError((e as Error).message) });
     } finally {
-      setBusy(false);
+      setOpeningDocument(null);
     }
   }
   async function decide(intent: "approve" | "decline") {
@@ -267,21 +270,23 @@ export default function Signer() {
                         <small>
                           {seen.includes(doc.id) ? "Öppnat" : "Ej öppnat"}
                         </small>
+                        {documentError?.id === doc.id && <small role="alert">{doc.name}: {documentError.message}</small>}
                       </span>
                       <button
                         className="secondary"
-                        disabled={busy}
+                        disabled={busy || openingDocument !== null}
+                        aria-label={`Öppna dokument ${doc.name}`}
                         onClick={() => openDocument(doc)}
                       >
-                        Öppna dokument
+                        {openingDocument === doc.id ? "Öppnar…" : "Öppna dokument"}
                       </button>
                     </div>
                   ))}
                   {preview && (
                     <div className="pdf-preview">
-                      <iframe title="Dokument för signering" src={preview} />
-                      <a href={preview} download="document.pdf">
-                        Hämta dokumentet
+                      <iframe title={preview.name} src={preview.url} />
+                      <a href={preview.url} download={preview.name}>
+                        Hämta {preview.name}
                       </a>
                     </div>
                   )}
@@ -329,10 +334,16 @@ export default function Signer() {
                       Metod: godkännande via e-post. Denna åtgärd använder inte
                       BankID eller Freja eID.
                     </p>
+                    {seen.length !== data.documents.length && (
+                      <p role="status">
+                        {seen.length} av {data.documents.length} dokument öppnade.
+                        Öppna: {data.documents.filter(doc => !seen.includes(doc.id)).map(doc => doc.name).join(", ")}.
+                      </p>
+                    )}
                     <button
                       className="primary"
                       disabled={
-                        busy ||
+                        busy || openingDocument !== null ||
                         (!decision.current &&
                           (!consent || seen.length !== data.documents.length))
                       }
