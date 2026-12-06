@@ -1599,6 +1599,20 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         assert.equal(finalize.job.kind, "finalize");
         const queuedAt = new Date(Date.now() - 86400000).toISOString();
         await processSigningJob(client, config, { ...finalize, job: { ...finalize.job, created_at: queuedAt } });
+        await service();
+        await assert.rejects(db.query("select public.al_document_quote($1,null,$2,$3)", [b, ob, envelope.id]), /ENVELOPE_NOT_FOUND/);
+        await db.exec("begin");
+        try {
+          for (const action of ["read", "deliveries", "download"]) {
+            const read = await one("select public.al_flow_command($1,null,$2,$3,$4,'{}') data", [a, oa, envelope.id, action]);
+            assert.ok(read.data);
+            if (action === "deliveries") assert.ok(read.data.some((delivery: any) => delivery.recipient_name));
+          }
+          const locks = await one("select count(*)::int as count from pg_locks where pid=pg_backend_pid() and relation='public.al_envelopes'::regclass and mode='RowShareLock'");
+          assert.equal(locks.count, 0);
+        } finally {
+          await db.exec("rollback");
+        }
         const result: any = await route("final");
         assert.ok(result instanceof Response);
         const archive = new Uint8Array(await result.arrayBuffer());
