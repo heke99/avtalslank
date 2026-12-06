@@ -1,3 +1,4 @@
+import { envelopeApi } from "./SigningPreparation";
 import {bounded} from './deadline';
 import {ContactTransfer} from "./ContactTransfer";
 import {TeamInvitations} from "./AccountOperations";
@@ -45,6 +46,15 @@ export function downloadJson(name: string, data: unknown) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+async function confirmFieldRemoval(orgId: string, envelopeId: string, key: "recipientId" | "documentId", id: string, name: string) {
+  const snapshot = await envelopeApi(orgId, envelopeId, "prepare");
+  const fields: Array<{ label: string; page: number; recipientId: string; documentId: string }> = snapshot.envelope.fields ?? [];
+  const affected = fields.filter(field => field[key] === id);
+  if (!affected.length) return true;
+  const labels = affected.map(field => `• ${field.label} (sida ${field.page + 1})`).join("\n");
+  return confirm(`Om du tar bort ”${name}” tas även ${affected.length} dokumentfält bort:\n\n${labels}\n\nVill du fortsätta?`);
+}
+
 export function RecipientTools({
   orgId,
   envelopeId,
@@ -94,6 +104,7 @@ export function RecipientTools({
         disabled={busy}
         onClick={() =>
           action(async () => {
+            if (!await confirmFieldRemoval(orgId, envelopeId, "recipientId", r.id, r.name)) return;
             await rpc("al_remove_recipient", { ...base, p_id: r.id });
             await reload();
           })
@@ -235,6 +246,7 @@ export function DocumentTools({
           disabled={busy}
           onClick={() =>
             action(async () => {
+              if (!await confirmFieldRemoval(orgId, envelopeId, "documentId", d.id, d.name)) return;
               await rpc("al_remove_document", {
                 p_org: orgId,
                 p_envelope: envelopeId,
@@ -437,6 +449,15 @@ export function WorkspaceOperations({
   const role = members.find((m) => m.user_id === userId && m.active)?.role;
   const writable = ["owner", "admin", "sender"].includes(role ?? ""),
     admin = ["owner", "admin"].includes(role ?? "");
+  const [memberLabels, setMemberLabels] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!admin || tab !== "team") return;
+    let active = true;
+    rpc<Record<string, string>>("al_team_member_labels", { p_org: orgId })
+      .then(result => { if (active) setMemberLabels(result ?? {}); })
+      .catch(() => { if (active) setMemberLabels({}); });
+    return () => { active = false; };
+  }, [admin, orgId, tab]);
   async function activity(more = false) {
     const last = more ? events.at(-1) : null;
     const data = await rpc<Activity[]>("al_activity", {
@@ -673,7 +694,7 @@ export function WorkspaceOperations({
               }}
             >
               <span className="grow">
-                <strong>{m.user_id === userId ? "Du" : m.user_id}</strong>
+                <strong>{m.user_id === userId ? "Du" : memberLabels[m.user_id] ?? "Medlem utan visningsnamn"}</strong>
                 <small>{m.active ? "Aktiv" : "Inaktiverad"}</small>
               </span>
               <label>
