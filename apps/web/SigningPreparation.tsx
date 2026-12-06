@@ -5,7 +5,7 @@ import {TemplateApply} from "./TemplateApply";
 import {copyField,validateEditorFields} from "../../packages/editor/src/index";
 import {requestJson} from "../../packages/http/src/index";
 import React, { useEffect, useState, useRef } from "react";
-import { apiUrl,displayError } from "./client";
+import { apiUrl,displayError,startEvidenceDownload } from "./client";
 type Doc = {
   id: string;
   name: string;
@@ -419,26 +419,21 @@ export function DeliveryHistory({
           disabled={downloading}
           onClick={async () => {
             setDownloading(true);setError("");const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),20000);try{
-            const session=await currentSession();
-            const r = await fetch(
-              `${apiUrl}/v1/envelopes/${envelopeId}/final?organizationId=${orgId}`,
-              {
-                headers: {
-                  authorization: `Bearer ${session.access_token}`,
-                },
-                signal:controller.signal,
-              },
-            );
+            const session = await currentSession();
+            const parameters = new URLSearchParams({
+              organizationId: orgId,
+              transfer: "direct",
+              filename: evidencePackageName(title, envelopeId),
+            });
+            const r = await fetch(`${apiUrl}/v1/envelopes/${envelopeId}/final?${parameters}`, {
+              headers: { authorization: `Bearer ${session.access_token}` },
+              signal: controller.signal,
+            });
             if (!r.ok) {
               setError("Slutpaketet kunde inte hämtas.");
               return;
             }
-            const url = URL.createObjectURL(await r.blob());
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = evidencePackageName(title, envelopeId);
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            startEvidenceDownload((await r.json()).data.url);
             }catch(e){setError(displayError(controller.signal.aborted?Error("REQUEST_TIMEOUT"):e));}finally{clearTimeout(timer);setDownloading(false);}
           }}
         >
