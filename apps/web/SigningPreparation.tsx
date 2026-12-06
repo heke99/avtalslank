@@ -330,65 +330,144 @@ export function SigningPreparation({
     </section>
   );
 }
+type Delivery = {
+  id: string;
+  kind: string;
+  status: string;
+  recipient_name?: string;
+  provider_reference?: string;
+  provider_status?: string;
+  retry_at?: string;
+  canRecover?: boolean;
+};
+
 export function DeliveryHistory({
-  orgId,
-  envelopeId,
-  title,
-  status,onRefresh,
+  orgId, envelopeId, title, status, onRefresh,
 }: {
   orgId: string;
   envelopeId: string;
   title: string;
   status: string;
-  onRefresh:()=>Promise<void>;
+  onRefresh: () => Promise<void>;
 }) {
-  const [items, setItems] = useState<any[]>([]),
-    [error, setError] = useState("");
-  const version=useRef(0);
-  const refreshInFlight = useRef(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [busy,setBusy]=useState(false),[downloading,setDownloading]=useState(false),[loaded,setLoaded]=useState(false);
+  const [items, setItems] = useState<Delivery[]>();
+  const [deliveryError, setDeliveryError] = useState("");
+  const [statusError, setStatusError] = useState("");
+  const [downloadError, setDownloadError] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(true);
+  const [downloading, setDownloading] = useState(false);
+  const working = useRef(false);
+  const downloadRequest = useRef<AbortController | null>(null);
+
   async function load() {
-    setBusy(true);setError("");const attempt=++version.current;
-    try {const data=await envelopeApi(orgId,envelopeId,"deliveries");if(attempt===version.current){setItems(data);setLoaded(true);}}
-    catch(e){if(attempt===version.current)setError(displayError(e));}
-    finally{if(attempt===version.current)setBusy(false);}
+    setDeliveryError("");
+    try {
+      const deliveries = await envelopeApi(orgId, envelopeId, "deliveries");
+      if (!Array.isArray(deliveries) || deliveries.some(item => typeof item?.id !== "string"
+        || typeof item.kind !== "string" || typeof item.status !== "string")) throw Error("INVALID_RESPONSE");
+      setItems(deliveries);
+    } catch (reason) {
+      setDeliveryError("Leveransstatus kunde inte läsas in. " + displayError(reason));
+    }
   }
-  useEffect(()=>{void load();return()=>{version.current++;};},[orgId,envelopeId]);
-  async function recover(item:any,outcome:"retry"|"accepted"){
-    let reference:string|null=null;
-    if(item.status==="reconcile"){
-      reference=window.prompt(outcome==="retry"?"Kontrollera först att leverantören inte tog emot mejlet. Ange referensen för den kontrollen.":"Ange leverantörens bekräftade leveransreferens.");
-      if(!reference?.trim())return;
-    }else if(!window.confirm("Starta om den misslyckade mejlleveransen?"))return;
+
+  async function run(operation: () => Promise<void>) {
+    if (working.current) return;
+    working.current = true;
     setBusy(true);
-    try{await envelopeApi(orgId,envelopeId,"recover-email",{jobId:item.id,outcome,reference});await load();}
-    catch(e){setError(displayError(e));}finally{setBusy(false);}
+    try { await operation(); }
+    finally { working.current = false; setBusy(false); }
   }
+
+  useEffect(() => {
+    void run(load);
+    return () => downloadRequest.current?.abort();
+  }, [orgId, envelopeId]);
+
+  function refresh() {
+    return run(async () => {
+      setStatusError("");
+      setMessage("");
+      await Promise.all([load(), onRefresh().catch(reason => {
+        setStatusError("Avtalsstatus kunde inte uppdateras. " + displayError(reason));
+      })]);
+    });
+  }
+
+  function recover(item: Delivery, outcome: "retry" | "accepted") {
+    if (working.current || deliveryError || statusError) return;
+    let reference: string | null = null;
+    if (item.status === "reconcile") {
+      const input = window.prompt(outcome === "retry"
+        ? "Kontrollera först att leverantören inte tog emot mejlet. Ange referensen för den kontrollen."
+        : "Ange leverantörens bekräftade leveransreferens.");
+      if (input === null) return;
+      reference = input.trim();
+      if (reference.length < 3 || reference.length > 160) {
+        setMessage("Ange en leveransreferens med 3–160 tecken.");
+        return;
+      }
+    } else if (item.kind !== "finalize" && !window.confirm("Starta om den misslyckade mejlleveransen?")) return;
+    void run(async () => {
+      setMessage("");
+      try {
+        const result = item.kind === "finalize"
+          ? await envelopeApi(orgId, envelopeId, "retry-finalize", {})
+          : await envelopeApi(orgId, envelopeId, "recover-email", {jobId: item.id, outcome, reference});
+        if (item.kind === "finalize" ? result?.queued !== true : result?.ok !== true) throw Error("INVALID_RESPONSE");
+        setMessage(outcome === "accepted" ? "Leveransen har registrerats som bekräftad."
+          : item.kind === "finalize" ? "Slutdokumenten har lagts i kö." : "Mejlleveransen har lagts i kö.");
+        await load();
+      } catch (reason) {
+        setDeliveryError("Åtgärdens resultat kunde inte bekräftas. Uppdatera leveransstatus innan du försöker igen. " + displayError(reason));
+      }
+    });
+  }
+
+  async function downloadEvidence() {
+    if (downloadRequest.current) return;
+    const controller = new AbortController();
+    downloadRequest.current = controller;
+    setDownloading(true);
+    setDownloadError("");
+    const timeout = setTimeout(() => controller.abort("deadline"), 20000);
+    try {
+      const session = await currentSession();
+      if (controller.signal.aborted) return;
+      const parameters = new URLSearchParams({
+        organizationId: orgId, transfer: "direct", filename: evidencePackageName(title, envelopeId),
+      });
+      const result = await requestJson<{data: {url: string}}>(`${apiUrl}/v1/envelopes/${envelopeId}/final?${parameters}`, {
+        headers: {authorization: `Bearer ${session.access_token}`}, signal: controller.signal,
+      });
+      if (!controller.signal.aborted) startEvidenceDownload(result.data.url);
+    } catch (reason) {
+      if (!controller.signal.aborted) setDownloadError(displayError(reason));
+    } finally {
+      clearTimeout(timeout);
+      downloadRequest.current = null;
+      if (!controller.signal.aborted || controller.signal.reason === "deadline") {
+        if (controller.signal.reason === "deadline") setDownloadError(displayError(Error("REQUEST_TIMEOUT")));
+        setDownloading(false);
+      }
+    }
+  }
+  const recoveryDisabled = busy || Boolean(deliveryError || statusError);
   return (
     <section className="operation-form">
       <h2>Leveranser och slutdokument</h2>
-      {error && <p role="alert">{error}</p>}
-      <button className="secondary" disabled={busy || refreshing} onClick={async () => {
-        if (refreshInFlight.current) return;
-        refreshInFlight.current = true;
-        setRefreshing(true);
-        try {
-          const [, statusResult] = await Promise.allSettled([load(), onRefresh()]);
-          if (statusResult.status === "rejected") throw statusResult.reason;
-        } catch (error) {
-          setError(displayError(error));
-        } finally {
-          refreshInFlight.current = false;
-          setRefreshing(false);
-        }
-      }}>
+      {deliveryError && <p role="alert">{deliveryError}</p>}
+      {statusError && <p role="alert">{statusError}</p>}
+      {message && <p role="status">{message}</p>}
+      <button className="secondary" disabled={busy} onClick={() => void refresh()}>
         Uppdatera leveransstatus
       </button>
-      {items.length === 0 ? (
-        <p>{loaded&&!error?"Inga utskick registrerade.":busy?"Hämtar leveransstatus…":"Leveransstatus har inte hämtats."}</p>
+      {busy && <p role="status">Uppdaterar leveransstatus…</p>}
+      {items && items.length === 0 && !busy && !deliveryError ? (
+        <p>Inga utskick registrerade.</p>
       ) : (
-        items.map((i) => (
+        items?.map((i) => (
           <div className="list-row" key={i.id}>
             <span className="grow">
               {{
@@ -417,41 +496,22 @@ export function DeliveryHistory({
                 cancelled: "Avbrutet",
               }[i.status as "pending"] ?? i.status}
             </span>
-            {i.canRecover&&i.kind==="finalize"&&i.status==="failed"&&<button className="secondary" disabled={busy} onClick={async()=>{setBusy(true);try{await envelopeApi(orgId,envelopeId,"retry-finalize",{});await load();}catch(e){setError(displayError(e));}finally{setBusy(false);}}}>Starta om slutdokument</button>}
-            {i.canRecover&&["invitation","completion"].includes(i.kind)&&["reconcile","failed"].includes(i.status)&&<div>
-              {i.status==="reconcile"&&<button className="secondary" disabled={busy} onClick={()=>recover(i,"accepted")}>Registrera bekräftad leverans</button>}
-              <button className="secondary" disabled={busy} onClick={()=>recover(i,"retry")}>{i.status==="reconcile"?"Köa igen efter leveranskontroll":"Köa misslyckad leverans igen"}</button>
+            {i.canRecover && i.kind === "finalize" && i.status === "failed" && status === "finalizing"
+              && <button className="secondary" disabled={recoveryDisabled} onClick={() => recover(i, "retry")}>Starta om slutdokument</button>}
+            {i.canRecover && ["invitation", "completion"].includes(i.kind) && ["reconcile", "failed"].includes(i.status) && <div>
+              {i.status === "reconcile" && <button className="secondary" disabled={recoveryDisabled} onClick={() => recover(i, "accepted")}>Registrera bekräftad leverans</button>}
+              {(i.kind === "invitation" ? ["sent", "in_progress"].includes(status) : status === "completed") &&
+                <button className="secondary" disabled={recoveryDisabled} onClick={() => recover(i, "retry")}>{i.status === "reconcile" ? "Köa igen efter leveranskontroll" : "Köa misslyckad leverans igen"}</button>}
             </div>}
           </div>
         ))
       )}
-      {status === "completed" && (
-        <button
-          className="secondary"
-          disabled={downloading}
-          onClick={async () => {
-            setDownloading(true);setError("");const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),20000);try{
-            const session = await currentSession();
-            const parameters = new URLSearchParams({
-              organizationId: orgId,
-              transfer: "direct",
-              filename: evidencePackageName(title, envelopeId),
-            });
-            const r = await fetch(`${apiUrl}/v1/envelopes/${envelopeId}/final?${parameters}`, {
-              headers: { authorization: `Bearer ${session.access_token}` },
-              signal: controller.signal,
-            });
-            if (!r.ok) {
-              setError("Slutpaketet kunde inte hämtas.");
-              return;
-            }
-            startEvidenceDownload((await r.json()).data.url);
-            }catch(e){setError(displayError(controller.signal.aborted?Error("REQUEST_TIMEOUT"):e));}finally{clearTimeout(timer);setDownloading(false);}
-          }}
-        >
-          Hämta dokument och bevispaket
+      {status === "completed" && <>
+        {downloadError && <p role="alert">{downloadError}</p>}
+        <button className="secondary" disabled={downloading} onClick={() => void downloadEvidence()}>
+          {downloading ? "Hämtar dokument och bevispaket…" : "Hämta dokument och bevispaket"}
         </button>
-      )}
+      </>}
     </section>
   );
 }
