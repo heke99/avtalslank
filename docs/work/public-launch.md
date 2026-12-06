@@ -52,3 +52,25 @@ Vercel deployment dpl_QBLjAzfA9cVGPGHjQWZpZQkJEB6R READY at that code commit. Pu
 All ten public/account-entry parts are implemented and verified at these levels. Start/Team/API are planned commercial alternatives, with no decided price, purchased subscription, quota or billing activation. Account-terms/privacy/cookie information is scoped to the actual account/draft release. DPA annexes, transfer/retention details for live customer documents, real Auth email/redirect verification, dedicated worker/scanner/sender and provider signing remain release prerequisites. No real signup email, contract acceptance, recipient message, payment or provider signature was executed by this verification.
 
 Next work: complete dedicated runtime/Auth/email configuration and controlled live signup/signing verification; finalize processor/retention annexes before customer documents; add server-owned commercial acceptance and entitlements when pricing is decided. Never trust signup plan/acceptance metadata for permissions or charges.
+
+## Publik navigation, produktguide och kodexempel
+
+| Fynd | Rättning |
+| --- | --- |
+| 1. Mobilmenyn döljer även länkarna när JavaScript saknas | Förhandsrenderad navigation visas tills den interaktiva menyn har startat. |
+| 2. Escape stänger inte en öppen mobilmeny | Escape stänger menyn och återför fokus till menyknappen. |
+| 3. Menyn ligger kvar över sidan när fokus lämnar sidhuvudet | Menyn stängs när användaren går vidare med tangentbordet. |
+| 4. Ett byte mellan bred och smal vy kan lämna menyn i tidigare läge eller dölja länken som har fokus | Menyn återställs vid brytpunkten och fokus flyttas till menyknappen när det behövs. |
+| 5. Menyn utgår från en fast höjd som kan överlappa sidhuvudet och dölja länkar på korta skärmar | Menyn placeras under sidhuvudet och kan rullas. |
+| 6. API- och hjälpsidan saknar aktuell sidmarkering i menyn | Sidmarkering hanteras likadant för alla huvudlänkar. |
+| 7. Hopplänken förlitar sig på fragmentnavigering för fokus | Huvudinnehållet får fokus direkt och mobilmenyn stängs. |
+| 8. Ett klick i dialogens invändiga marginal kan stänga cookieinställningarna | Stängning via pekare kräver att klicket börjar och slutar på bakgrunden. |
+| 9. Cookiedialogens sammanfattning är inte kopplad till dialogen | Dialogen har ett programmatiskt namn och en beskrivning. |
+| 10. Produktguidens vertikala flikar saknar vertikal orientering och stöd för uppåt- och nedåtpil | Orientering och tangentbord följer layouten. |
+| 11. Inaktiva guideflikar pekar på paneler som saknas i dokumentet | Flikarna behåller stabila kopplingar till sina respektive paneler. |
+| 12. Guidens stegknappar kan lämna fokus på en knapp som blir inaktiv | Den valda fliken får fokus och panelen blir nästa stopp med Tab. |
+| 13. Breda metod-, plan- och policyjämförelser saknar egna namngivna tangentbordsstopp | Tabellerna ligger i fokuserbara, namngivna rullningsytor. |
+| 14. API-sidan visar dubbla cURL-exempel och använder olika variabelnamn mellan språk | Ett gemensamt exempelområde använder samma variabelnamn. |
+| 15. Sen kopieringsbekräftelse kan avse ett exempel som användaren redan har bytt bort | En pågående kopiering blockeras från att startas om och beskedet visas bara för aktuellt val. |
+
+Kontrollerna utgår från standardens avsnitt om tangentbord, fokus, responsivitet och stabila produktflöden. Testdata används för autentiserade flöden.
