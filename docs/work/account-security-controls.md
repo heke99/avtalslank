@@ -43,3 +43,25 @@ Vercel **dpl_BHjoxVnKN7tfSNFmV5X1YUcsTrzs** READY at that code commit; https://a
 All ten scoped parts are implemented, deployed and verified at these levels. Payment remains unconfigured; no price, charge, subscription or entitlement was invented. Real Railway worker/scanner/verified sender, actual Auth email/secure password/MFA flows, real BankID/Freja identity and evidence verification, processor/retention annexes and controlled live signing remain outside this verified release. Account-acceptance records are synthetic in tests and no real person's terms were accepted by automation. Original avtalslank.se/OPS DNS and donor projects remain unchanged.
 
 Next exact work: complete dedicated runtime/Auth/email provisioning, execute controlled real registration and signing flows, and finalize processor/retention terms. Use the implemented lifecycle controls for credentials; preserve unresolved-delivery rotation blocks. Implement paid-order acceptance/entitlements only after the commercial model is decided.
+
+## Webhookåtgärder och leveransstatus
+
+| Fynd | Rättning |
+| --- | --- |
+| 1. Två samtidiga inskick kan skapa dubbla webhookanslutningar | Skrivningar har ett direkt anropslås. |
+| 2. Ett sent listresultat kan ersätta status under pågående ändring | En skrivning gör tidigare listläsningar inaktuella. |
+| 3. En trasig webhooklista kan ge renderingsfel | Svarets form och uppgifter kontrolleras före visning. |
+| 4. En väntande lista ser ut som en tom lista | Listan visar ett eget laddningsbesked. |
+| 5. Rader från en misslyckad omläsning kan fortfarande erbjuda ändringar | Radåtgärder kräver att aktuell listläsning lyckas. |
+| 6. Formuläret skickar adresser som saknar grundläggande HTTPS-format | Adressen kontrolleras redan i formuläret. |
+| 7. Ett ofullständigt svar kan behandlas som en sparad webhook eller rotation | Vyn kontrollerar att bekräftelsen motsvarar åtgärden. |
+| 8. Ett osäkert skrivsvar kan omedelbart följas av samma ändring | Vyn ber användaren hämta och kontrollera listan innan nästa försök. |
+| 9. En ny åtgärd kan ersätta en signeringshemlighet som ännu inte sparats av användaren | Skapande och rotation väntar tills användaren stängt den aktuella engångsvisningen. |
+| 10. En visad hemlighet saknar koppling till mottagaradressen | Mottagaradressen visas bredvid hemligheten. |
+| 11. En lyckad rotation kan framstå som misslyckad när listan inte går att läsa om | Bekräftelsen och listfelet visas separat. |
+| 12. Ett trasigt driftstatussvar kan krascha panelen | Statusfält och jobbräkning kontrolleras innan de visas. |
+| 13. Gamla driftuppgifter kan uppfattas som aktuella när nästa läsning misslyckas | Panelen markerar att uppgifterna är från den senaste bekräftade läsningen. |
+| 14. Ett svar utan köbekräftelse kan visas som en köad påminnelse | Påminnelsen visas som köad först efter uttrycklig bekräftelse. |
+| 15. Ett överlappande leveranssvar kan visa flera rader för samma jobb | Leveransrader sammanförs på jobb-ID. |
+
+Webbläsarproven använder syntetiska mottagare och kontrollerade API-svar.

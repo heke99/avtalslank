@@ -366,7 +366,7 @@ export function DeliveryHistory({
       const deliveries = await envelopeApi(orgId, envelopeId, "deliveries");
       if (!Array.isArray(deliveries) || deliveries.some(item => typeof item?.id !== "string"
         || typeof item.kind !== "string" || typeof item.status !== "string")) throw Error("INVALID_RESPONSE");
-      setItems(deliveries);
+      setItems([...new Map(deliveries.map((item: Delivery) => [item.id,item])).values()]);
     } catch (reason) {
       setDeliveryError("Leveransstatus kunde inte läsas in. " + displayError(reason));
     }
@@ -441,6 +441,7 @@ export function DeliveryHistory({
       const result = await requestJson<{data: {url: string}}>(`${apiUrl}/v1/envelopes/${envelopeId}/final?${parameters}`, {
         headers: {authorization: `Bearer ${session.access_token}`}, signal: controller.signal,
       });
+      if (typeof result.data?.url !== "string") throw Error("INVALID_RESPONSE");
       if (!controller.signal.aborted) startEvidenceDownload(result.data.url);
     } catch (reason) {
       if (!controller.signal.aborted) setDownloadError(displayError(reason));
@@ -467,7 +468,9 @@ export function DeliveryHistory({
       {items && items.length === 0 && !busy && !deliveryError ? (
         <p>Inga utskick registrerade.</p>
       ) : (
-        items?.map((i) => (
+        items?.map((i) => {
+          const retryAt = i.retry_at ? Date.parse(i.retry_at) : NaN;
+          return (
           <div className="list-row" key={i.id}>
             <span className="grow">
               {{
@@ -482,14 +485,14 @@ export function DeliveryHistory({
               {i.provider_status === 'bounced' && <small>E-post studsade</small>}
               {i.provider_status === 'delayed' && <small>E-postleverans fördröjd</small>}
               {i.provider_status === 'failed' && <small>E-postleverans misslyckades hos leverantören</small>}
-              {i.retry_at && <small>Nästa försök: {new Date(i.retry_at).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" })} (svensk tid)</small>}
+              {Number.isFinite(retryAt) && <small>Nästa försök: {new Date(retryAt).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" })} (svensk tid)</small>}
 
             </span>
             <span>
               {{
                 pending: "I kö",
                 running: "Bearbetas",
-                accepted: "Mottaget av e-postleverantören",
+                accepted: ["invitation","completion"].includes(i.kind) ? "Mottaget av e-postleverantören" : "Mottaget",
                 completed: "Klart",
                 failed: "Misslyckat",
                 reconcile: "Behöver avstämmas",
@@ -504,7 +507,8 @@ export function DeliveryHistory({
                 <button className="secondary" disabled={recoveryDisabled} onClick={() => recover(i, "retry")}>{i.status === "reconcile" ? "Köa igen efter leveranskontroll" : "Köa misslyckad leverans igen"}</button>}
             </div>}
           </div>
-        ))
+          );
+        })
       )}
       {status === "completed" && <>
         {downloadError && <p role="alert">{downloadError}</p>}
