@@ -19,6 +19,7 @@ type SignerData = {
   snapshotHash: string;
   expiresAt: string;
   senderName?: string | null;
+  downloadUntil?: string | null;
   waiting: boolean;
   recipient: { id: string; name: string; method: string; status: string };
   fields: Field[];
@@ -235,8 +236,9 @@ export default function Signer() {
       setBusy(false);
     }
   }
+  const downloadUntil = data?.downloadUntil ?? data?.expiresAt;
   const finalDeadline = data?.status === "completed" && data.recipient.status === "signed"
-    ? Date.parse(data.expiresAt) : NaN;
+    ? Date.parse(downloadUntil ?? "") : NaN;
   const [clock, setClock] = useState(Date.now);
   useEffect(() => {
     if (!Number.isFinite(finalDeadline)) return;
@@ -300,7 +302,7 @@ export default function Signer() {
                   <div className="operation-tools">
                     <h2>Avtalet är färdigt</h2>
                     {finalAvailable
-                      ? <p>Slutdokument och bevisarkiv kan hämtas till {formatDeadline(data.expiresAt)} (svensk tid).</p>
+                      ? <p>Slutdokument och bevisarkiv kan hämtas till {formatDeadline(downloadUntil!)} (svensk tid).</p>
                       : <p>Nedladdningslänken har löpt ut. Kontakta avsändaren för en kopia.</p>}
                     {finalAvailable && <>
                     <button className="secondary" disabled={busy} onClick={()=>downloadFinal("evidence")}>Hämta bevisarkiv</button>
