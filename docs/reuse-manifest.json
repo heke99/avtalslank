@@ -113,9 +113,10 @@
       "sourceSha256": "dc58d63fd2ba5b11652855f84cfb9e3a2639111f4a2e7a8eee201c12985ae915",
       "adaptations": [
         "Relative TypeScript import extensions for shared Deno/Node build; standalone Avtalslank evidence schema naming.",
-        "Standalone Avtalslank evidence schema naming."
+        "Standalone Avtalslank evidence schema naming.",
+        "Verification uses zero-copy views of stored entries."
       ],
-      "destinationSha256": "bf0410949e66c3cb7314c72d1121df03ac5d9ec996b41140c7976fffafbd5d43"
+      "destinationSha256": "77876d749b9d5a151e2fa54a72b3d8f7c2ba36ea74ffd7d976fe4772718572b0"
     },
     {
       "repository": "heke99/kommunsign",
