@@ -258,3 +258,17 @@ Tillämpa de två databasmigreringarna före webb och Edge. Workern kan rullas u
 | AL-28, AL-41 | Prov förhindrar utskick med osparade avtalsuppgifter. Escape och navigering frågar innan osparat mallarbete kastas. |
 
 De fem migrationsfilerna tillämpas före ny webb, Edge och worker. Dokumentkontrollen återanvänder befintliga PDF- och scannerprov. PDF-mallens verifierade fil lagras privat.
+
+### Fjortonde omgången
+
+| Fynd | Rättning och prov |
+| --- | --- |
+| 3DEC-28, AL-18 | Signeringsbilagan bäddar in ett arabiskt typsnitt, formar texten från höger till vänster och bevarar avtalets originalhash. PDF-proven extraherar svenska, polska och arabiska namn samt text med diakritiska tecken. Ändringen gäller nygenererade bilagor. |
+| 3DEC-15, AL-05 | Återkallelse och start av mejlöverlämning använder samma avtalslås. Jobb med okänt utfall går till avstämning. Databas- och workerprov täcker återkallelse före och efter överlämning, accepterad leverans, signerad mottagare och HTTP-datum vid 429. |
+| AL-12 | Ett avbrutet avtal når en simulerad webhookmottagare med verifierad signatur. När samma händelse återkommer efter 503 kan mottagaren känna igen den på samma händelse-ID. |
+| 3DEC-33, AL-14, AL-16 | Översikten hämtar fem avtal och separata räknare. Avtalslistan hämtar högst 101 rader inklusive kontrollraden för nästa sida. PostgreSQL provar 305 avtal i daterat urval. Chromium provar att sent detaljsvar ignoreras efter sidbyte och att arbetsytebyte behåller isoleringen. |
+| 3DEC-41, AL-40 | Kontaktregistret och mottagarväljaren söker på servern med samma arbetsyte- och sidvillkor. Ett lyckat importkvitto visas även när omläsningen misslyckas. Upprepad läsning skickar ingen ny import. |
+| AL-36, AL-37 | Fältmall och PDF-mall använder samma grundvalidering för fälttyper, geometri och äldre mall-ID. PDF-mallar tillämpar sidantal och spärrar överlappande tryckfält före användning. |
+| AL-09, AL-15, AL-45 | Nya sökord skiljs från tidigare träffar, bevarade nästa-sida-träffar behåller söketiketten och superadmin stannar på samma företagssida efter en ändring. Aktivitetsloggen får avtalsnamnet från den avgränsade databassidan även för äldre avtal. |
+
+Tillämpa de fyra migreringarna före webb och worker. Webbläsarprov använder syntetiska arbetsytor och leverantörssvar.

@@ -11,7 +11,8 @@ import {registrationFromForm,type AccountKind} from "../../packages/accounts/src
 import {templateList,validateTemplateFields} from "../../packages/editor/src/index";
 import {SecurityKeys,LegalAccount,PlanPreference} from "./AccountControls";
 import GettingStarted from "./GettingStarted";
-import {filterAgreements,agreementCsv} from "../../packages/workspace/src/index";
+import {agreementCsv} from "../../packages/workspace/src/index";
+import {useAgreementPages, type AgreementSummary} from "./agreement-pages";
 import {PublicSite} from "./PublicSite";
 import {publicPaths,selectedPlan,signupMetadata,plans,legalVersion} from "../../packages/public-site/src/index";
 import "./public.css";
@@ -240,12 +241,15 @@ function App() {
     [statusFilter,setStatusFilter]=useState(""),
     [dateFrom,setDateFrom]=useState(""),[dateTo,setDateTo]=useState(""),[agreementSort,setAgreementSort]=useState<"latest"|"oldest"|"title">("latest"),
     [query, setQuery] = useState(""),
-    [agreementPage,setAgreementPage]=useState(0),
     [mobileMenu, setMobileMenu] = useState(false);
   const [agreementLoad, setAgreementLoad] = useState<{ orgId: string; error: string }>();
   const [templateError, setTemplateError] = useState("");
-  const agreementsLoading = !!orgId && agreementLoad?.orgId !== orgId;
-  const agreementError = agreementLoad?.orgId === orgId ? agreementLoad.error : "";
+  const [overviewSummary, setOverviewSummary] = useState<AgreementSummary>();
+  const list = useAgreementPages<Envelope>({
+    organizationId: orgId, query, status: statusFilter, from: dateFrom, to: dateTo, sort: agreementSort,
+  }, view === "agreements" && !selected && !creating);
+  const agreementsLoading = view === "agreements" ? list.loading : !!orgId && agreementLoad?.orgId !== orgId;
+  const agreementError = view === "agreements" ? list.error : agreementLoad?.orgId === orgId ? agreementLoad.error : "";
   const [workspacePicker, setWorkspacePicker] = useState(false);
   const returnAgreement = useRef<string | null>(null);
   const draftRequest = useRef<{ orgId: string; title: string; id: string } | undefined>(undefined);
@@ -265,7 +269,7 @@ function App() {
     setDateFrom("");
     setDateTo("");
     setAgreementSort("latest");
-    setAgreementPage(0);
+    list.reset();
   }
   useEffect(() => {
     if (!mobileMenu) return;
@@ -278,10 +282,8 @@ function App() {
     return () => document.removeEventListener("keydown", closeOnEscape);
   }, [mobileMenu]);
   const org = orgs.find((o) => o.id === orgId);
-  const filteredAgreements=filterAgreements(envelopes,{organizationId:orgId,query:view==='overview'?'':query,status:view==='overview'?'':statusFilter,from:view==='overview'?'':dateFrom,to:view==='overview'?'':dateTo,sort:view==='overview'?'latest':agreementSort});
-  const page=Math.max(0,Math.min(agreementPage,Math.ceil(filteredAgreements.length/100)-1));
-  const displayedAgreements=view==='overview'?filteredAgreements.slice(0,5):filteredAgreements.slice(page*100,(page+1)*100);
-  useEffect(()=>setAgreementPage(0),[orgId,query,statusFilter,dateFrom,dateTo,agreementSort]);
+  const displayedAgreements = view === "overview" ? envelopes : list.rows;
+  const totalAgreements = overviewSummary?.total ?? 0;
   function exportAgreements(){const url=URL.createObjectURL(new Blob([agreementCsv(displayedAgreements,orgId,statusLabels)],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='avtalslank-avtal-'+orgId+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 
   const scope = useRef("");
@@ -343,24 +345,18 @@ function App() {
     const requestedVersion=++reloadVersion.current;
     if (!orgId) return;
     const requestedScope = scope.current;
-    const pageSize=500;
-    async function loadEnvelopeRows(){
-      const result:Envelope[]=[];
-      for(let start=0;;start+=pageSize){
-        const page=await bounded(supabase.from("al_envelopes").select("*").eq("organization_id",orgId)
-          .order("updated_at",{ascending:false}).order("id",{ascending:false}).range(start,start+pageSize-1));
-        if(page.error)throw page.error;
-        if(scope.current!==requestedScope||requestedVersion!==reloadVersion.current)return [];
-        const rows=page.data??[];
-        result.push(...rows);
-        if(rows.length<pageSize)return result;
-      }
-    }
     const isCurrent = () => scope.current === requestedScope && requestedVersion === reloadVersion.current;
+    list.refresh();
     await Promise.all([
-      loadEnvelopeRows().then(rows => {
+      Promise.all([
+        bounded(supabase.from("al_envelopes").select("*").eq("organization_id",orgId)
+          .order("updated_at",{ascending:false}).order("id",{ascending:false}).limit(5)),
+        rpc<AgreementSummary>("al_workspace_agreement_overview", {p_org:orgId}),
+      ]).then(([recent, summary]) => {
         if (!isCurrent()) return;
-        setEnvelopes(rows);
+        if (recent.error) throw recent.error;
+        setEnvelopes((recent.data ?? []).slice(0, 5));
+        setOverviewSummary(summary);
         setAgreementLoad({ orgId, error: "" });
       }).catch(error => {
         if (isCurrent()) setAgreementLoad({ orgId, error: displayError(error) });
@@ -387,6 +383,7 @@ function App() {
     resetAgreementFilters();
     setNewAgreementTitle("");
     setAgreementLoad(undefined);
+    setOverviewSummary(undefined);
     setTemplateError("");
     setCapabilities(defaults);
     setEnvelopes([]);setTemplates([]);
@@ -518,8 +515,8 @@ function App() {
             >
               <Icon size={19} />
               {label}
-              {id === "agreements" && envelopes.length > 0 && (
-                <span className="nav-count">{envelopes.length}</span>
+              {id === "agreements" && totalAgreements > 0 && (
+                <span className="nav-count">{totalAgreements}</span>
               )}
             </button>
           ))}
@@ -714,42 +711,38 @@ function App() {
                   </button>
                 )}
               </div>
-              {view === "overview" && !agreementsLoading && !agreementError && <GettingStarted key={orgId} orgId={orgId} envelopes={envelopes.filter(e=>e.organization_id===orgId).length} templates={templates.length} personal={org?.kind === "personal"} open={navigateWorkspace} createDraft={() => setCreating(true)}/>}
+              {view === "overview" && !agreementsLoading && !agreementError && <GettingStarted key={orgId} orgId={orgId} envelopes={totalAgreements} templates={templates.length} personal={org?.kind === "personal"} open={navigateWorkspace} createDraft={() => setCreating(true)}/>}
               {view === "overview" && !agreementsLoading && !agreementError && (
                 <>
                   <div className="stats">
                     {[
                       {
                         label: "Totalt antal avtal",
-                        value: envelopes.length,
+                        value: totalAgreements,
                         icon: FileText,
                         desc: "I företagskontot",
                       },
                       {
                         label: "Utkast",
-                        value: envelopes.filter((e) => e.status === "draft")
-                          .length,
+                        value: overviewSummary?.draft ?? 0,
                         icon: PenLine,
                         desc: "Under arbete",
                       },
                       {
                         label: "Väntar på signering",
-                        value: envelopes.filter((e) =>
-                          ["sent", "in_progress"].includes(e.status),
-                        ).length,
+                        value: overviewSummary?.pending ?? 0,
                         icon: Clock,
                         desc: "Hos dina mottagare",
                       },
                       {
                         label: "Slutdokument framställs",
-                        value: envelopes.filter((e) => e.status === "finalizing").length,
+                        value: overviewSummary?.finalizing ?? 0,
                         icon: FileText,
                         desc: "Godkända av mottagarna",
                       },
                       {
                         label: "Färdiga avtal",
-                        value: envelopes.filter((e) => e.status === "completed")
-                          .length,
+                        value: overviewSummary?.completed ?? 0,
                         icon: CheckCircle2,
                         desc: "Samtliga mottagare klara",
                       },
@@ -775,7 +768,7 @@ function App() {
                           ? "Senaste avtal"
                           : "Avtalsöversikt"}
                       </h2>
-                      {!agreementsLoading && !agreementError && <p>{envelopes.length} avtal i arbetsytan</p>}
+                      {!agreementsLoading && !agreementError && <p>{totalAgreements} avtal i arbetsytan</p>}
                     </div>
                     {view === "overview" ? (
                       <button
@@ -798,6 +791,7 @@ function App() {
                         <input
                           aria-label="Sök på avtalstitel"
                           placeholder="Sök på avtalstitel…"
+                          maxLength={160}
                           value={query}
                           onChange={(e) => setQuery(e.target.value)}
                         />
@@ -805,13 +799,13 @@ function App() {
                     )}
                   </div>
                   {view==='agreements'&&<SignedAgreementSearch key={orgId} orgId={orgId} onOpen={openSignedAgreement}/>}
-                  {view==='agreements'&&!agreementsLoading&&!agreementError&&<div className="agreement-controls"><label>Sortera avtal<select value={agreementSort} onChange={e=>setAgreementSort(e.target.value as typeof agreementSort)}><option value="latest">Senast uppdaterade</option><option value="oldest">Äldst uppdaterade</option><option value="title">Avtalsnamn A–Ö</option></select></label><label>Uppdaterad från<input type="date" value={dateFrom} onChange={e=>setDateFrom(e.target.value)}/></label><label>Uppdaterad till<input type="date" value={dateTo} onChange={e=>setDateTo(e.target.value)}/></label><button className="secondary" onClick={resetAgreementFilters}>Rensa filter</button><button className="secondary" disabled={!displayedAgreements.length} onClick={exportAgreements}>Exportera visade avtal (CSV)</button><p>{displayedAgreements.length} visade av {envelopes.filter(e=>e.organization_id===orgId).length} inlästa avtal. Upp till 100 rader per sida kan visas och exporteras. Datum avser svensk tid.</p>{invalidDateRange&&<p role="alert">Fråndatum behöver vara före eller samma dag som tilldatum.</p>}</div>}
+                  {view==='agreements'&&<div className="agreement-controls"><label>Sortera avtal<select value={agreementSort} onChange={e=>setAgreementSort(e.target.value as typeof agreementSort)}><option value="latest">Senast uppdaterade</option><option value="oldest">Äldst uppdaterade</option><option value="title">Avtalsnamn A–Ö</option></select></label><label>Uppdaterad från<input type="date" value={dateFrom} onChange={e=>setDateFrom(e.target.value)}/></label><label>Uppdaterad till<input type="date" value={dateTo} onChange={e=>setDateTo(e.target.value)}/></label><button className="secondary" onClick={resetAgreementFilters}>Rensa filter</button><button className="secondary" disabled={!displayedAgreements.length} onClick={exportAgreements}>Exportera visade avtal (CSV)</button><p>{displayedAgreements.length} avtal på sidan. Upp till 100 rader kan visas och exporteras. Datum avser svensk tid.</p>{invalidDateRange&&<p role="alert">Fråndatum behöver vara före eller samma dag som tilldatum.</p>}</div>}
                   {agreementsLoading ? <p role="status">Läser in avtal…</p> : agreementError ? (
                     <div className="alert" role="alert">
                       Avtalslistan kunde inte läsas in. {agreementError}
-                      <button className="secondary" onClick={() => {setAgreementLoad(undefined);void reload();}}>Försök igen</button>
+                      <button className="secondary" onClick={() => {if (view === "agreements") list.refresh(); else {setAgreementLoad(undefined);void reload();}}}>Försök igen</button>
                     </div>
-                  ) : invalidDateRange ? null : envelopes.length === 0 ? (
+                  ) : invalidDateRange ? null : totalAgreements === 0 && displayedAgreements.length === 0 && !query && !statusFilter && !dateFrom && !dateTo ? (
                     <Empty
                       icon={<FileText size={27} />}
                       title="Inga avtal ännu"
@@ -875,10 +869,10 @@ function App() {
                             ))}
                         </tbody>
                       </table>
-                      {view==="agreements"&&filteredAgreements.length>100&&<div className="actions">
-                        <button className="secondary" disabled={page===0} onClick={()=>setAgreementPage(page-1)}>Föregående sida</button>
-                        <span>Sida {page+1} av {Math.ceil(filteredAgreements.length/100)}</span>
-                        <button className="secondary" disabled={(page+1)*100>=filteredAgreements.length} onClick={()=>setAgreementPage(page+1)}>Nästa sida</button>
+                      {view==="agreements"&&(list.pageNumber>1||list.hasNext)&&<div className="actions">
+                        <button className="secondary" disabled={list.pageNumber===1} onClick={() => {signedOpenRequest.current++;list.goBack();}}>Föregående sida</button>
+                        <span>Sida {list.pageNumber}</span>
+                        <button className="secondary" disabled={!list.hasNext} onClick={() => {signedOpenRequest.current++;list.goNext();}}>Nästa sida</button>
                       </div>}
                     </div>
                   )}
@@ -1807,7 +1801,6 @@ function EnvelopeDetail({
             {!locked && (
               <ContactPicker
                 orgId={orgId}
-                action={action}
                 onPick={contact => {
                   const form = recipientForm.current;
                   if (!form) return;
