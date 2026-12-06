@@ -539,12 +539,14 @@ test("public recipient: document review and explicit approval, no account requir
   await expect(openDocument).toBeFocused();
   await page.getByRole("button", { name: "Öppna dokument bilaga.pdf" }).click();
   await expect(page.getByRole("button", { name: "Stäng förhandsvisning av bilaga.pdf" })).toBeFocused();
+  await expect(page.locator(".list-row").filter({ hasText: "bilaga.pdf" }).getByText("Öppnat", { exact: true })).toBeVisible();
   await openDocument.press("Enter");
   await expect(closePreview).toBeFocused();
   expect(documentAttempts).toBe(3);
   for (const doc of extraDocuments) {
     await page.getByRole("button", { name: `Öppna dokument ${doc.name}`, exact: true }).click();
     await expect(page.getByRole("button", { name: `Stäng förhandsvisning av ${doc.name}`, exact: true })).toBeFocused();
+    await expect(page.locator(".list-row").filter({ hasText: doc.name }).getByText("Öppnat", { exact: true })).toBeVisible();
   }
   await expect(page.getByRole("group", { name: "bilaga.pdf" }).getByLabel("Ditt namn · bilaga.pdf · sida 2", { exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "kundavtal.pdf" }).getByLabel("Ditt namn · kundavtal.pdf · sida 1 *", { exact: true })).toBeVisible();
@@ -1431,6 +1433,7 @@ test("delivery refresh holds its lock, updates recipients and leaves sent review
   await page.route("**/rest/v1/al_envelopes?**", async route => {
     if (!new URL(route.request().url()).searchParams.has("id")) return route.fallback();
     requests++;
+    if (requests > 1) return route.fulfill({ json: envelope });
     await wait;
     updated = true;
     return route.fulfill({ json: { ...envelope, status: "completed" } });
@@ -1454,6 +1457,11 @@ test("delivery refresh holds its lock, updates recipients and leaves sent review
   await page.getByRole("button", { name: /Uppföljning/i }).click();
   await expect(page.getByText("Färdigt", { exact: true })).toBeVisible();
   await expect(page.getByText("Ditt utkast är sparat.", { exact: false })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Hämta dokument och bevispaket" })).toBeVisible();
+  await refresh.click();
+  await expect.poll(() => requests).toBe(2);
+  await expect(refresh).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Hämta dokument och bevispaket" })).toBeVisible();
 });
 
 test("workspace tabs support arrows, Home and End with a labelled panel", async ({ page }) => {
@@ -1873,9 +1881,21 @@ test("evidence packages have safe distinct filenames for equal agreement titles"
   await workspace(page, [editorEnvelopeId, secondId].map(id => ({
     id, organization_id: org, title, status: "completed", generation: 1, updated_at: "2026-11-16T10:00:00Z",
   })));
-  await page.route("**/v1/envelopes/*/final?**", route => route.fulfill({
-    body: "fake archive", contentType: "application/zip",
-  }));
+  await page.route("**/v1/envelopes/*/final?**", route => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("transfer")).toBe("direct");
+    const storage = new URL(`https://${ref}.supabase.co/storage/v1/object/sign/al-final-documents/archive.zip`);
+    storage.searchParams.set("download", params.get("filename")!);
+    return route.fulfill({ json: { data: { url: storage.href } } });
+  });
+  await page.route("**/storage/v1/object/sign/al-final-documents/**", route => {
+    expect(route.request().headers().authorization).toBeUndefined();
+    const filename = new URL(route.request().url()).searchParams.get("download")!;
+    return route.fulfill({
+      body: "fake archive", contentType: "application/zip",
+      headers: { "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(filename)}` },
+    });
+  });
   const files: string[] = [];
   for (const id of [editorEnvelopeId, secondId]) {
     await page.locator(`[data-return-agreement="${id}"]`).click();
@@ -2513,4 +2533,47 @@ test("delivery history distinguishes recipients, provider references and pending
   await page.getByRole("button", { name: "Öppna Leveransdetaljer" }).click();
   await expect(page.locator(".list-row").filter({ hasText: "Mottagare A" })).toContainText("provider-ref-123");
   await expect(page.locator(".list-row").filter({ hasText: "Mottagare B" })).toContainText("Nästa försök: 2026-12-03 17:00:00");
+});
+
+test("ordinary upload checks the total PDF limit before sending bytes", async ({ page }) => {
+  const draft = { id: editorEnvelopeId, organization_id: org, title: "Fullt avtal", status: "draft", generation: 1 };
+  await workspace(page, [draft], [], [], [{
+    id: editorDocId, envelope_id: editorEnvelopeId, organization_id: org,
+    name: "Befintlig bilaga.pdf", byte_size: 52428799, status: "ready", page_count: 1,
+  }]);
+  let writes = 0;
+  await page.route("**/storage/v1/object/al-documents/**", route => {
+    writes++;
+    return route.fulfill({ json: {} });
+  });
+  const { PDFDocument } = await import("pdf-lib");
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  await page.getByRole("button", { name: "Öppna Fullt avtal" }).click();
+  await expect(page.getByText("Befintlig bilaga.pdf")).toBeVisible();
+  await page.getByLabel("Ladda upp PDF").setInputFiles({
+    name: "Ny bilaga.pdf", mimeType: "application/pdf", buffer: Buffer.from(await pdf.save()),
+  });
+  await expect(page.getByRole("alert")).toContainText("50 MB");
+  expect(writes).toBe(0);
+});
+
+test("failed recipient PDF rendering leaves a verified file available for download", async ({ page }) => {
+  const { createHash } = await import("node:crypto");
+  const invalidPdf = Buffer.from("%PDF-1.7\n");
+  const hash = createHash("sha256").update(invalidPdf).digest("hex");
+  await page.route("**/v1/signer/view", route => route.fulfill({ json: { data: {
+    title: "Läsbarhetskontroll", status: "sent", snapshotHash: "a".repeat(64), expiresAt: "2099-01-01",
+    recipient: { id: editorRecipientId, name: "Testmottagare", method: "email_approval", status: "pending" },
+    fields: [], documents: [{ id: editorDocId, name: "Bilagan.pdf", sha256: hash }],
+  } } }));
+  await page.route("**/v1/signer/document", route => route.fulfill({ body: invalidPdf, contentType: "application/pdf" }));
+  await page.goto("/s/#token=" + "a".repeat(64));
+  await page.getByRole("button", { name: "Öppna dokument Bilagan.pdf" }).click();
+  await expect(page.getByRole("alert")).toContainText("PDF-sidan kunde inte visas");
+  await expect(page.getByText("Ej öppnat", { exact: true })).toBeVisible();
+  const download = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Hämta Bilagan.pdf" }).click();
+  expect((await download).suggestedFilename()).toBe("Bilagan.pdf");
+  await expect(page.getByText("Hämtat för läsning", { exact: true })).toBeVisible();
 });
