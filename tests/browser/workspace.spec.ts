@@ -244,7 +244,7 @@ test("desktop workspace: draft, unavailable Freja, readiness block, fields, bill
   await page
     .getByLabel("E-post", { exact: true })
     .fill("mottagare@example.invalid");
-  await expect(page.locator('option[value="freja"]')).toBeDisabled();
+  await expect(page.locator('option[value="freja"]')).toHaveAttribute("disabled", "");
   await page.getByRole("button", { name: "Lägg till mottagare" }).click();
   await expect(page.locator(".method-label")).toHaveText("Godkännande via e-post");
   await page.getByRole("button", { name: /Granska & skicka/ }).click();
@@ -395,7 +395,7 @@ test("recipient editing, ordering, removal and draft copying refresh the editor"
   await expect(first.locator(".recipient-number")).toHaveText("1");
   await first.getByRole("button", { name: "Redigera", exact: true }).click();
   await first.getByLabel("Namn", { exact: true }).fill("Redigerad Person");
-  await expect(first.locator('option[value="freja"]')).toBeDisabled();
+  await expect(first.locator('option[value="freja"]')).toHaveAttribute("disabled", "");
   await page.getByRole("button", { name: "Gå till granskning" }).click();
   await expect(page.getByRole("alert")).toContainText("Spara eller stäng");
   await first.getByRole("button", { name: "Spara mottagare" }).click();
