@@ -1,3 +1,4 @@
+import { evidencePackageName } from "../../packages/signing/src/download-name";
 import { PdfFieldPage, fieldOverlay, fieldPosition, type PageGeometry } from "./PdfFieldPage";
 import {currentSession} from "./session";
 import {TemplateApply} from "./TemplateApply";
@@ -318,10 +319,12 @@ export function SigningPreparation({
 export function DeliveryHistory({
   orgId,
   envelopeId,
+  title,
   status,onRefresh,
 }: {
   orgId: string;
   envelopeId: string;
+  title: string;
   status: string;
   onRefresh:()=>Promise<void>;
 }) {
@@ -423,7 +426,7 @@ export function DeliveryHistory({
             const url = URL.createObjectURL(await r.blob());
             const a = document.createElement("a");
             a.href = url;
-            a.download = "avtalslank-bevispaket.zip";
+            a.download = evidencePackageName(title, envelopeId);
             a.click();
             setTimeout(() => URL.revokeObjectURL(url), 1000);
             }catch(e){setError(displayError(controller.signal.aborted?Error("REQUEST_TIMEOUT"):e));}finally{clearTimeout(timer);setDownloading(false);}

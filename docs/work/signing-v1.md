@@ -143,3 +143,15 @@ UI-32, UI-40 och UI-41 visar inbjudans roll och tidsfrist, behåller föregåend
 | UI-74, UI-75, UI-76, UI-78 | Mallfält kräver komplett rollmappning. E-post skiljer mottagare med samma namn. Förhandsvisningen går till det tillämpade fältets dokument och sida. Fältsteget visar när dokumentkontrollen pågår. |
 
 Den här omgången ändrar webben. Riktade Chromium-prov använder simulerade svar.
+
+### Femte omgången
+
+| Fynd | Rättning och prov |
+| --- | --- |
+| UI-05, UI-06, UI-24 | En ny mall-PDF kan förhandsvisas utan att befintliga fält tas bort. En sparad mall kan hämta om sin PDF. Fältens sidnummer syns och förhandsvisningen följer valt fält. |
+| UI-22, UI-23, UI-26, UI-28 | Titelsökningen anger sitt omfång. En kontakt förifyller mottagarformuläret utan skrivning. Utkastfält spärras medan de sparas. Dokument och mottagare har egna lässtatusar och återförsök. |
+| UI-42, UI-66 | Aktivitetsrader visar avtal och referens. Bevispaket får avtalstitel och stabil referens i filnamnet. |
+| UI-69, UI-70, UI-71 | PDF-uppladdning kan fortsätta i samma utkast. En bekräftad filuppladdning upprepas inte om dokumentregistreringen fallerar. Mallistan uppdateras från sparsvaret och skapandets inmatningar skyddas medan det pågår. |
+| UI-72, UI-73, UI-77 | PDF-motorn pekar ut fältet vid textfel, förhandsvisningen utelämnar tomma värden och äldre mall-ID:n mappas till interna renderings-ID:n. |
+
+Alla 15 källposter har riktade Chromium-scenarier med simulerade svar. Ingen ny migration behövs.
