@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import { PDFDict, PDFDocument, PDFName, PDFSignature, StandardFonts, rgb } from "pdf-lib";
 import { sha256Hex } from "../../crypto/src/hash.ts";
 import { randomToken } from "../../crypto/src/tokens.ts";
 import { canonicalJson } from "../../crypto/src/canonical-json.ts";
@@ -23,6 +23,16 @@ export const uploadSchema = z
     byteSize: z.number().int().min(5).max(10485760),
   })
   .strict();
+export function assertUnsignedPdf(pdf: PDFDocument) {
+  const permissions = pdf.catalog.lookupMaybe(PDFName.of("Perms"), PDFDict);
+  const hasAppliedSignature = pdf.getForm().getFields().some((field) =>
+    field instanceof PDFSignature && field.acroField.dict.has(PDFName.of("V")),
+  );
+  if (hasAppliedSignature || permissions?.has(PDFName.of("DocMDP")) ||
+      permissions?.has(PDFName.of("UR3")) || permissions?.has(PDFName.of("UR"))) {
+    throw Error("SIGNED_PDF_UNSUPPORTED");
+  }
+}
 export async function inspectUpload(metadata: unknown, bytes: Uint8Array) {
   const m = uploadSchema.parse(metadata);
   if (
@@ -32,6 +42,7 @@ export async function inspectUpload(metadata: unknown, bytes: Uint8Array) {
   )
     throw Error("UPLOAD_INTEGRITY");
   const pdf = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  assertUnsignedPdf(pdf);
   if (pdf.getPageCount() < 1 || pdf.getPageCount() > 100)
     throw Error("PAGE_LIMIT");
   return {
@@ -345,6 +356,8 @@ export async function finalPdf(
   if ((await sha256Hex(original)) !== digest.parse(expectedHash))
     throw Error("ORIGINAL_CHANGED");
   const pdf = await PDFDocument.load(original);
+  assertUnsignedPdf(pdf);
+  pdf.getForm().flatten();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   for (const f of fields.filter((f) => f.documentId === documentId)) {
     fieldSchema.parse(f);
