@@ -845,7 +845,7 @@ test('workspace onboarding derives real counts, filters and exports only visible
  const rows=[{id:'33333333-3333-4333-8333-333333333331',organization_id:org,title:'Zebra',status:'draft',generation:1,updated_at:'2026-11-15T23:30:00Z'},{id:'33333333-3333-4333-8333-333333333332',organization_id:org,title:'Alfa',status:'completed',generation:1,updated_at:'2026-11-14T10:00:00Z'},{id:'33333333-3333-4333-8333-333333333333',organization_id:'99999999-9999-4999-8999-999999999999',title:'Hemligt',status:'draft',generation:1,updated_at:'2026-11-16T10:00:00Z'}];
  await workspace(page,rows);await expect(page.getByText('1 av 3 förberedelser klara',{exact:true})).toBeVisible();await page.getByRole('button',{name:'Öppna första utkastet',exact:true}).click();await expect(page.getByRole('button',{name:'Öppna Hemligt',exact:true})).toHaveCount(0);await page.getByLabel('Sortera avtal').selectOption('title');await expect(page.locator('tbody .file-title').first()).toContainText('Alfa');await page.getByLabel('Uppdaterad från').fill('2026-11-16');await page.getByLabel('Uppdaterad till').fill('2026-11-16');await expect(page.getByRole('button',{name:'Öppna Alfa',exact:true})).toHaveCount(0);
  const pending=page.waitForEvent('download');await page.getByRole('button',{name:'Exportera visade avtal (CSV)',exact:true}).click();const download=await pending;const path=await download.path();const {readFile}=await import('node:fs/promises');const csv=await readFile(path!,'utf8');expect(csv).toContain('Zebra');expect(csv).not.toContain('Alfa');expect(csv).not.toContain('Hemligt');
- await page.getByLabel('Uppdaterad till').fill('2026-11-14');await expect(page.getByRole('alert')).toContainText('Fråndatum');await expect(page.getByRole('button',{name:'Exportera visade avtal (CSV)',exact:true})).toBeDisabled();await page.getByRole('button',{name:'Rensa filter'}).click();await expect(page.getByRole('button',{name:'Öppna Alfa',exact:true})).toBeVisible();await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:'.verification/mobile-agreements.png',fullPage:true});
+ await page.getByLabel('Uppdaterad till').fill('2026-11-14');await expect(page.getByRole('alert')).toContainText('Fråndatum');await expect(page.getByText('Inga avtal matchar filtren.',{exact:false})).toHaveCount(0);await expect(page.getByRole('button',{name:'Exportera visade avtal (CSV)',exact:true})).toBeDisabled();await page.getByRole('button',{name:'Rensa filter'}).click();await expect(page.getByRole('button',{name:'Öppna Alfa',exact:true})).toBeVisible();await page.setViewportSize({width:390,height:844});await expect(page.getByText('Uppdaterat 16 nov. 2026',{exact:true})).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
 test('unsaved draft changes block navigation until confirmed and Ctrl+S saves through the existing command',async({page})=>{
  await workspace(page);await page.getByRole('button',{name:'Nytt avtal',exact:true}).click();await page.getByLabel('Avtalets namn').fill('Skyddat utkast');await page.getByRole('button',{name:'Skapa avtal'}).click();await page.getByRole('button',{name:/Uppgifter/}).click();await page.getByLabel('Avtalets namn').fill('  Ändrat utkast  ');await expect(page.getByRole('status')).toContainText('Osparade ändringar');page.once('dialog',d=>d.dismiss());await page.getByRole('button',{name:'Avtal',exact:true}).click();await expect(page.getByRole('heading',{name:'Skyddat utkast',exact:true})).toBeVisible();await page.keyboard.press('Control+s');await expect(page.getByRole('heading',{name:'Ändrat utkast',exact:true})).toBeVisible();await expect(page.getByRole('status')).toContainText('Ändringarna är sparade');await page.getByRole('button',{name:'Avtal',exact:true}).click();await expect(page.getByRole('button',{name:'Öppna Ändrat utkast',exact:true})).toBeVisible();
@@ -1071,7 +1071,7 @@ test('superadmin saves integer-ore price version and publishes separately',async
 test('signed agreement search uses server cursor and signer metadata',async({page})=>{
  await workspace(page);let queries:string[]=[];
  await page.route('**/functions/v1/avtalslank-api/v1/signed-search**',r=>{const u=new URL(r.request().url());queries.push(u.searchParams.get('query')??'');const next=!!u.searchParams.get('cursor');return r.fulfill({json:{data:{items:[{id:next?'33333333-3333-4333-8333-333333333333':'44444444-4444-4444-8444-444444444444',title:next?'Andra signerade avtalet':'Första signerade avtalet',company:'Kundbolaget',finalized_at:'2026-11-17T08:00:00Z',signers:[{name:'Signerad Person',email:'signed@example.invalid',company:'Kundbolaget',registrationNumber:'5568554884'}]}],nextCursor:next?null:'44444444-4444-4444-8444-444444444444'}}});});
- await page.goto('/');await page.getByRole('button',{name:'Avtal',exact:true}).click();await page.getByLabel('Namn, företag, organisationsnummer eller e-post').fill('signed@example.invalid');await page.getByRole('button',{name:'Sök signerade avtal',exact:true}).click();await expect(page.getByText('Första signerade avtalet',{exact:true})).toBeVisible();await page.getByRole('button',{name:'Visa fler signerade avtal'}).click();await expect(page.getByText('Andra signerade avtalet',{exact:true})).toBeVisible();expect(queries).toEqual(['signed@example.invalid','signed@example.invalid']);
+ await page.goto('/');await page.getByRole('button',{name:'Avtal',exact:true}).click();await page.getByLabel('Namn, företag, organisationsnummer eller e-post').fill('signed@example.invalid');await page.getByRole('button',{name:'Sök signerade avtal',exact:true}).click();await expect(page.getByText('Första signerade avtalet',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Öppna avtal Första signerade avtalet'})).toBeVisible();await page.getByLabel('Namn, företag, organisationsnummer eller e-post').fill('other@example.invalid');await expect(page.getByRole('status')).toContainText('Resultat för ”signed@example.invalid”');await page.getByRole('button',{name:'Visa fler signerade avtal'}).click();await expect(page.getByText('Andra signerade avtalet',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Öppna avtal Andra signerade avtalet'})).toBeVisible();expect(queries).toEqual(['signed@example.invalid','signed@example.invalid']);
 });
 
 test('returning user gets account recovery instead of a permanent registration spinner',async({page})=>{
@@ -1194,4 +1194,96 @@ test('a slow older CSV file cannot replace a later file selection',async({page})
 
 test('unanswered envelope detail read releases workspace actions with a visible timeout',async({page})=>{
  await workspace(page,[{id:editorEnvelopeId,organization_id:org,title:'Detaljkontroll',message:'',status:'draft',generation:1,sequential:false,expires_days:14,updated_at:new Date().toISOString()}]);await page.clock.install();let requested=false;await page.route('**/rest/v1/al_documents*',r=>{requested=true;return new Promise<void>(()=>{});});await page.getByRole('button',{name:'Öppna Detaljkontroll',exact:true}).click();await expect.poll(()=>requested).toBe(true);await page.clock.fastForward(13000);await expect(page.getByRole('alert')).toContainText('Begäran tog för lång tid');await page.getByRole('button',{name:'Tillbaka till avtal',exact:true}).click();await expect(page.getByRole('button',{name:'Nytt avtal',exact:true})).toBeEnabled();
+});
+
+test("private onboarding opens the first draft directly", async ({ page }) => {
+  await workspace(page);
+  await page.route("**/rest/v1/al_organizations*", route => route.fulfill({
+    json: [{ id: org, name: "Privat arbetsyta", kind: "personal" }],
+  }));
+  await page.reload();
+  await expect(page.getByText("0 av 2 förberedelser klara")).toBeVisible();
+  await expect(page.getByText("Fler kollegor i arbetsytan")).toHaveCount(0);
+  await page.getByRole("button", { name: "Skapa ditt första utkast" }).click();
+  await expect(page.getByRole("heading", { name: "Skapa avtal" })).toBeVisible();
+  await expect(page.getByLabel("Avtalets namn")).toBeFocused();
+});
+
+test("overview shows finalizing agreements and opens the full unfiltered list", async ({ page }) => {
+  await workspace(page, [{
+    id: editorEnvelopeId, organization_id: org, title: "Färdigställs", status: "finalizing",
+    generation: 1, updated_at: "2026-11-15T23:30:00Z",
+  }]);
+  await expect(page.locator(".stat").filter({ hasText: "Slutdokument framställs" }).locator("strong")).toHaveText("1");
+  await page.getByRole("button", { name: "Avtal", exact: true }).click();
+  await page.getByLabel("Sök avtal").fill("Förra sökningen");
+  await page.getByRole("button", { name: "Översikt", exact: true }).click();
+  await page.getByRole("button", { name: "Visa alla" }).click();
+  await expect(page.getByLabel("Sök avtal")).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Öppna Färdigställs" })).toBeVisible();
+});
+
+test("mobile navigation exposes state and restores focus on Escape", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await workspace(page);
+  await page.getByRole("button", { name: "Öppna meny" }).click();
+  const close = page.getByRole("button", { name: "Stäng meny" });
+  await expect(close).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  const open = page.getByRole("button", { name: "Öppna meny" });
+  await expect(open).toHaveAttribute("aria-expanded", "false");
+  await expect(open).toBeFocused();
+});
+
+test("agreement filters reset when switching companies", async ({ page }) => {
+  const otherOrg = "99999999-9999-4999-8999-999999999999";
+  await workspace(page);
+  await page.route("**/rest/v1/al_organizations*", route => route.fulfill({
+    json: [{ id: org, name: "Bolag A" }, { id: otherOrg, name: "Bolag B" }],
+  }));
+  await page.route("**/rest/v1/al_envelopes*", route => {
+    const other = new URL(route.request().url()).searchParams.get("organization_id") === `eq.${otherOrg}`;
+    return route.fulfill({ json: [{
+      id: editorEnvelopeId, organization_id: other ? otherOrg : org,
+      title: other ? "Avtal i B" : "Avtal i A", status: "draft",
+      generation: 1, updated_at: "2026-11-15T23:30:00Z",
+    }] });
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "Avtal", exact: true }).click();
+  await page.getByLabel("Sök avtal").fill("Avtal i A");
+  await page.getByLabel("Filtrera avtal efter status").selectOption("draft");
+  await page.getByLabel("Aktivt företag").selectOption(otherOrg);
+  await expect(page.getByLabel("Sök avtal")).toHaveValue("");
+  await expect(page.getByLabel("Filtrera avtal efter status")).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Öppna Avtal i B" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Öppna Avtal i A" })).toHaveCount(0);
+});
+
+test("signed agreement opened late cannot interrupt navigation", async ({ page }) => {
+  await workspace(page);
+  const title = "Tidigare signerat avtal";
+  await page.route("**/v1/signed-search?**", route => route.fulfill({
+    json: { data: { items: [{ id: editorEnvelopeId, title, finalized_at: "2026-11-16T08:00:00Z" }], nextCursor: null } },
+  }));
+  let requested = false;
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/rest/v1/al_envelopes?**", async route => {
+    if (!new URL(route.request().url()).searchParams.has("id")) return route.fallback();
+    requested = true;
+    await wait;
+    return route.fulfill({ json: { id: editorEnvelopeId, organization_id: org, title, status: "completed", generation: 1 } });
+  });
+  await page.getByRole("button", { name: "Avtal", exact: true }).click();
+  await page.getByLabel("Namn, företag, organisationsnummer eller e-post").fill("Tidigare");
+  await page.getByRole("button", { name: "Sök signerade avtal" }).click();
+  await page.getByRole("button", { name: `Öppna avtal ${title}` }).click();
+  await expect.poll(() => requested).toBe(true);
+  await page.getByRole("button", { name: "Mallar", exact: true }).click();
+  const response = page.waitForResponse(r => r.url().includes(`id=eq.${editorEnvelopeId}`));
+  release();
+  await response;
+  await expect(page.getByRole("heading", { name: "Mallar", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: title })).toHaveCount(0);
 });
