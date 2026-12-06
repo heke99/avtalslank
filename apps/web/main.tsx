@@ -910,8 +910,10 @@ function App() {
                     let registration: AgreementPdfRegistration | undefined;
                     async function finishUpload() {
                       if (scope.current !== requestedScope || !isActive()) return;
-                      if (registration) await rpc<Document>("al_register_document", registration);
-                      else await uploadAgreementPdf(pdf, orgId, envelope.id, () => {}, pending => { registration = pending; });
+                      if (registration) {
+                        await rpc<Document>("al_register_document", registration);
+                        clearUploadRequest(registration);
+                      } else await uploadAgreementPdf(pdf, orgId, envelope.id, () => {}, pending => { registration = pending; });
                       if (scope.current !== requestedScope || !isActive()) return;
                       setView("agreements");
                       openAgreement(envelope, "agreements");
