@@ -117,3 +117,16 @@ export async function rpc<T = unknown>(
   return data as T;
 }
 export function displayError(error:unknown){const e=error as {message?:string;requestId?:string|null};const message=friendlyError(e.message??'');return message+(e.requestId&&/^[a-z0-9-]{8,80}$/i.test(e.requestId)?` Referens: ${e.requestId}`:'');}
+
+export function startEvidenceDownload(rawUrl: string) {
+  const url = new URL(rawUrl);
+  if (url.origin !== new URL(apiUrl).origin ||
+      !url.pathname.startsWith("/storage/v1/object/sign/al-final-documents/")) {
+    throw Error("FINAL_DOCUMENT_NOT_READY");
+  }
+  const link = document.createElement("a");
+  link.href = url.href;
+  link.referrerPolicy = "no-referrer";
+  link.download = "";
+  link.click();
+}
