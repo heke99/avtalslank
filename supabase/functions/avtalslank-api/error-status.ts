@@ -10,6 +10,7 @@ export function apiErrorStatus(code: string): number {
         : [
               "VERSION_CONFLICT",
               "DELIVERY_MODE_CONFLICT",
+              "CANCELLATION_NOT_SUPPORTED_FOR_STATE",
               "IDEMPOTENCY_CONFLICT",
               "LINK_ALREADY_USED",
               "ALREADY_EXISTS",

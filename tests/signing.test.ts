@@ -216,6 +216,7 @@ test("temporary signing unavailability remains retryable and client errors remai
   assert.equal(apiErrorStatus("SIGNING_WORKER_NOT_READY"), 503);
   assert.equal(apiErrorStatus("BODY_TOO_LARGE"), 413);
   assert.equal(apiErrorStatus("VERSION_CONFLICT"), 409);
+  assert.equal(apiErrorStatus("CANCELLATION_NOT_SUPPORTED_FOR_STATE"), 409);
   assert.equal(apiErrorStatus("INVALID_LINKS"), 400);
 });
 test("mail retry accepts seconds and HTTP dates and bounds the provider delay", () => {

@@ -404,7 +404,7 @@
             "description": "Membership or scope denied"
           },
           "409": {
-            "description": "Version or immutable upload conflict"
+            "description": "The envelope can no longer be cancelled in this state, for example after signing has started finalization."
           }
         },
         "description": "Supabase verified user or scoped API key (envelopes:read/write as applicable). Customer organization is derived from the API key; organizationId selects an already-authorized organization for user tokens.",
