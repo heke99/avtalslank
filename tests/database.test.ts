@@ -3125,9 +3125,9 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     await db.query("insert into al_private.payment_receipts(reference,organization_id,paid_until,recorded_by) values('external-fixture',$1,now()+interval '1 day',$2)",[pilot,a]);
     await db.query("insert into al_private.document_tariffs(organization_id,version,document_ore,included_signers,extra_signer_ore) values($1,1,0,1,0)",[pilot]);
     const oldDeno = (globalThis as any).Deno;
-    const secret = "b".repeat(64);
+    const secret = "b".repeat(64), networkSecret = "a".repeat(64);
     (globalThis as any).Deno = {env: {get: (k: string) => k === "SIGNING_LINK_SECRET" ? secret :
-      k === "EXTERNAL_SIGNING_ORIGIN" ? "https://avtalslank.test" : undefined}};
+      k === "EXTERNAL_SIGNING_ORIGIN" ? "https://avtalslank.test" : k === "SIGNING_NETWORK_SECRET" ? networkSecret : undefined}};
     try {
       await service();
       for (const name of ["avtal.pdf","fullmakt.pdf"]) {
@@ -3196,8 +3196,30 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         publicSigning(new Request(`https://api.test${path}`,{method:"POST",body:JSON.stringify({token,...body})}),path,client);
       const view:any=await callSigner(viewPath,{});
       assert.equal(view.data.documents.length,2);
-      const signed:any=await callSigner("/v1/signer/decide",{decision:{intent:"approve",documentSetHash:view.data.snapshotHash,
-        consentVersion:"email-approval-v1",consent:true,values:{},identity:{name:"Synthetic Customer",personalNumber:"199001010017"}}});
+      assert.equal(view.data.requiresTrustedNetwork,true);
+      const decision = {decision:{intent:"approve",documentSetHash:view.data.snapshotHash,
+        consentVersion:"email-approval-v1",consent:true,values:{},identity:{name:"Synthetic Customer",personalNumber:"199001010017"}}};
+      await assert.rejects(callSigner("/v1/signer/decide",decision),/SIGNING_NETWORK_REQUIRED/);
+      const {signingDecisionRelay}=await import("../api/signing-decision.ts");
+      const relay=signingDecisionRelay({secret:networkSecret,origin:"https://avtalslank.test",vercel:true,
+        edgeBase:"https://edge.example.invalid/functions/v1/avtalslank-api"},async(input,init)=>{
+          const result=await publicSigning(new Request(input,init),"/v1/signer/decide",client);
+          assert.ok(result && !(result instanceof Response));
+          return Response.json(result);
+        });
+      const relayed=await relay(new Request("https://avtalslank.test/api/signing-decision",{method:"POST",
+        headers:{"content-type":"application/json","origin":"https://avtalslank.test",
+          "x-vercel-forwarded-for":"203.0.113.15","x-forwarded-for":"192.0.2.9",
+          "x-avtalslank-network-receipt":"untrusted"},
+        body:JSON.stringify({token,...decision})}));
+      assert.equal(relayed.status,200);
+      const signed=await relayed.json();
+      await db.exec("reset role");
+      const proof=(await one("select signer_evidence as evidence from al_private.signing_links where envelope_id=$1",[id])).evidence;
+      assert.equal(proof.ip,"203.0.113.15");
+      assert.equal(proof.ipSource,"trusted_edge");
+      assert.equal(proof.identityAssurance,"self_declared");
+      assert.ok(proof.ipObservedAt);
       assert.equal(signed.data.envelopeStatus,"finalizing");
       const after=await route();
       assert.ok(after instanceof Response);

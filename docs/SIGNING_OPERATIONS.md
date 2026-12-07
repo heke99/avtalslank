@@ -59,3 +59,13 @@ Apply the migration and deploy the compatible PDF worker before enrolling an
 organization. External deliveries append a minimal receipt to each PDF; the
 full decisions remain in the private evidence package. The database refuses to
 publish an external case result that lacks the minimal receipt profile.
+
+External acceptance now requires a short-lived network receipt. Configure a
+dedicated `SIGNING_NETWORK_SECRET` on Vercel and Supabase Edge (not the link
+secret), the identical canonical `EXTERNAL_SIGNING_ORIGIN`, and the approved
+`SIGNING_NETWORK_EDGE_BASE` on Vercel. Use the named Vercel ingress directly.
+The serverless relay uses Vercel's request IP, never the incoming proof header;
+the Edge accepts only a MAC for the exact decision bytes and a current time.
+Test this on the actual staged domain including a forged forwarded header,
+then compare the observed connection IP before enrollment. An IP observation
+is not signer identity or a BankID signature. Evidence stays in the private ZIP.

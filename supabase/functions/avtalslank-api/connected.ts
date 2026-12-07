@@ -4,6 +4,7 @@ import { draftSchema } from "../../../packages/domain/src/index.ts";
 import { pdfAttachment, signedDocumentName } from "../../../packages/signing/src/download-name.ts";
 import {finalPdf,type SigningField} from "../../../packages/signing/src/index.ts";
 import { maxSignerDecisionRequestBytes, signingDecisionFits } from "../../../packages/signing/src/decision.ts";
+import { networkHeader, readNetworkReceipt, validNetworkSecret } from "../../../packages/signing/src/network-receipt.ts";
 import { normalizePersonalNumber, forwardedNetwork } from "../../../packages/signing/src/identity.ts";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.110.7";
 import { sha256Hex } from "../../../packages/crypto/src/hash.ts";
@@ -73,9 +74,8 @@ export async function publicSigning(
   const match = path.match(/^\/v1\/signer\/(view|document|decide|final|evidence)$/);
   if (!match) return null;
   if (req.method !== "POST") throw Error("INVALID_BODY");
-  const body = JSON.parse(
-    new TextDecoder().decode(await boundedBytes(req, match[1] === "decide" ? maxSignerDecisionRequestBytes : 16384)),
-  );
+  const rawBody = await boundedBytes(req, match[1] === "decide" ? maxSignerDecisionRequestBytes : 16384);
+  const body = JSON.parse(new TextDecoder().decode(rawBody));
   if (
     !body ||
     typeof body !== "object" ||
@@ -116,13 +116,20 @@ export async function publicSigning(
         }
       }
     }
-    return {data:await call(db,"al_signer_decide",{p_hash:hash,p_payload:payload,p_network:forwardedNetwork(req.headers)})};
+    const network = req.headers.has(networkHeader) ? await readNetworkReceipt(
+      Deno.env.get("SIGNING_NETWORK_SECRET") ?? "",req.headers.get(networkHeader),rawBody,
+    ) : null;
+    return {data:await call(db,"al_signer_decide",{p_hash:hash,p_payload:payload,p_network:network??forwardedNetwork(req.headers)})};
   }
   const data = await call(db, "al_signer_command", {
     p_hash: await sha256Hex(body.token),
     p_action: action === "evidence" ? "final" : action,
     p_payload: payload,
   });
+  if (action === "view") {
+    const required=await call(db,"al_signer_requires_trusted_network",{p_hash:await sha256Hex(body.token)});
+    return {data:{...data,requiresTrustedNetwork:required===true}};
+  }
   if (action === "evidence") {
     return body.transfer === "direct"
       ? { data: await evidenceDownloadGrant(db, data, "bevisarkiv.zip") }
@@ -276,7 +283,7 @@ export async function connectedRoute(
       throw Error("IDEMPOTENCY_KEY_REQUIRED");
     const secret = Deno.env.get("SIGNING_LINK_SECRET") ?? "";
     const origin = Deno.env.get("EXTERNAL_SIGNING_ORIGIN") ?? "";
-    if (!validSigningSecret(secret) || !/^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(origin)
+    if (!validSigningSecret(secret) || !validNetworkSecret(Deno.env.get("SIGNING_NETWORK_SECRET") ?? "") || !/^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(origin)
       || new URL(origin).origin !== origin) throw Error("SIGNING_DELIVERY_NOT_CONFIGURED");
     const external = (prepared: unknown = null) => call(db, "al_external_signing_delivery", {
       p_key_hash: identity.keyHash, p_envelope: envelopeId, p_request_key: replayKey,

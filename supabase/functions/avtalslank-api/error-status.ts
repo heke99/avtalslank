@@ -1,5 +1,5 @@
 export function apiErrorStatus(code: string): number {
-  return code === "SIGNING_WORKER_NOT_READY" ? 503 : code === "BODY_TOO_LARGE" ? 413 : [
+  return ["SIGNING_WORKER_NOT_READY","SIGNING_NETWORK_UNAVAILABLE"].includes(code) ? 503 : code === "BODY_TOO_LARGE" ? 413 : [
       "AUTH_REQUIRED",
       "INVALID_API_KEY",
       "INVALID_SIGNING_LINK",

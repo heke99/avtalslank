@@ -23,6 +23,7 @@ type SignerData = {
   downloadUntil?: string | null;
   waiting: boolean;
   finalizationFailed?: boolean;
+  requiresTrustedNetwork?: boolean;
   recipient: { id: string; name: string; method: string; status: string };
   fields: Field[];
   documents: Array<{ id: string; name: string; sha256: string; page_count?: number }>;
@@ -85,7 +86,9 @@ function SignerSession({ token }: { token: string }) {
     try {
       let incoming: Response;
       try {
-        incoming = await fetch(apiUrl + "/v1/signer/" + action, {
+        const endpoint = action === "decide" && latestView.current?.requiresTrustedNetwork
+          ? "/api/signing-decision" : apiUrl + "/v1/signer/" + action;
+        incoming = await fetch(endpoint, {
           method: "POST",
           signal: controller.signal,
           headers: { "content-type": "application/json" },
@@ -131,6 +134,8 @@ function SignerSession({ token }: { token: string }) {
           DOCUMENT_SET_CHANGED: "Avtalet har ändrats. Öppna länken på nytt.",
           WAITING_FOR_PREVIOUS_RECIPIENT:
             "En tidigare mottagare behöver signera först.",
+          SIGNING_NETWORK_REQUIRED: "Signeringen kan inte verifiera din anslutning. Öppna den ursprungliga länken igen.",
+          SIGNING_NETWORK_UNAVAILABLE: "Signeringen är tillfälligt otillgänglig. Försök igen från den ursprungliga länken.",
           INVALID_DECISION:
             "Kontrollera uppgifterna och bekräfta ditt godkännande.",
         } as Record<string, string>
