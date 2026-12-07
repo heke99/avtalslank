@@ -23,6 +23,9 @@ type SignerData = {
   downloadUntil?: string | null;
   waiting: boolean;
   finalizationFailed?: boolean;
+  privateReceipt?: boolean;
+  evidenceDownloadAllowed?: boolean;
+  finalDownloadsAllowed?: boolean;
   recipient: { id: string; name: string; method: string; status: string };
   fields: Field[];
   documents: Array<{ id: string; name: string; sha256: string; page_count?: number }>;
@@ -367,6 +370,8 @@ function SignerSession({ token }: { token: string }) {
     }
   }
   const downloadUntil = data?.downloadUntil ?? data?.expiresAt;
+  const evidenceAllowed = data?.evidenceDownloadAllowed !== false;
+  const finalDocumentsAllowed = data?.finalDownloadsAllowed !== false;
   const finalDeadline = data?.status === "completed" && data.recipient.status === "signed"
     ? Date.parse(downloadUntil ?? "") : NaN;
   const signingDeadline = data?.recipient.status === "pending" ? Date.parse(data.expiresAt) : NaN;
@@ -434,11 +439,13 @@ function SignerSession({ token }: { token: string }) {
                 data.recipient.status === "signed" && (
                   <div className="operation-tools">
                     <h2>Avtalet är färdigt</h2>
-                    {finalAvailable
-                      ? <p>Slutdokument och bevisarkiv kan hämtas till {formatDeadline(downloadUntil!)} (svensk tid).</p>
-                      : <p>Nedladdningslänken har löpt ut. Kontakta avsändaren för en kopia.</p>}
-                    {finalAvailable && <>
-                    <button className="secondary" disabled={busy} onClick={()=>downloadFinal("evidence")}>Hämta bevisarkiv</button>
+                    {!finalDocumentsAllowed
+                      ? <p>Kontakta avsändaren för en kopia av det signerade avtalet.</p>
+                      : finalAvailable
+                        ? <p>{evidenceAllowed ? "Slutdokument och bevisarkiv" : "Slutdokument"} kan hämtas till {formatDeadline(downloadUntil!)} (svensk tid).</p>
+                        : <p>Nedladdningslänken har löpt ut. Kontakta avsändaren för en kopia.</p>}
+                    {finalAvailable && finalDocumentsAllowed && <>
+                    {evidenceAllowed && <button className="secondary" disabled={busy} onClick={()=>downloadFinal("evidence")}>Hämta bevisarkiv</button>}
                     {downloadError?.id === "evidence" && <p role="alert">{downloadError.message}</p>}
                     {data.documents.map((doc) => (
                       <React.Fragment key={doc.id}>
@@ -542,7 +549,9 @@ function SignerSession({ token }: { token: string }) {
                         aria-invalid={identityError === "number" || undefined} aria-describedby={identityError === "number" ? "signer-number-error" : undefined}
                         onChange={e => { setPersonalNumber(e.target.value); if (identityError === "number") setIdentityError(null); }}/></label>
                       {identityError === "number" && <p id="signer-number-error" role="alert">Ange ett giltigt personnummer med tolv siffror.</p>}
-                      <p>Uppgifterna anges av dig och verifieras inte med e-legitimation. Namn och personnummer tas med i det signerade dokumentet och bevisarkivet. Tidpunkt och eventuell vidarebefordrad IP-adress registreras också.</p>
+                      <p>Uppgifterna anges av dig och verifieras inte med e-legitimation. {data.privateReceipt
+                        ? "Personnummer och eventuell vidarebefordrad IP-adress sparas i det privata bevisarkivet, inte i signeringsbilagan som delas mellan mottagare."
+                        : "Namn och personnummer tas med i signeringsbilagan och bevisarkivet. Tidpunkt och eventuell vidarebefordrad IP-adress registreras också."}</p>
                       {Array.from(fieldsByDocument, ([id, fields]) => {
                         const documentName = data.documents.find(doc => doc.id === id)?.name ?? "Dokument";
                         return <fieldset key={id} className="signer-fields">

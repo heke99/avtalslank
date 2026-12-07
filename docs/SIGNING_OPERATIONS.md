@@ -36,3 +36,14 @@ No service credential can be replaced by a publishable key. Do not use Gridex/Fl
 ## Backups and limitations
 
 Database backup does not include Storage file bytes. Protect private original/final buckets separately. Before restoring, reconcile already-sent effects and preserve later token revocations, consumed decisions and membership changes. Archive cleanup/retention, real provider-delivery event ingestion, independent timestamping/sealing and BankID/Freja remain separate work. No prices, charges or payment provider are activated.
+
+For a case with multiple recipients, the full evidence ZIP is available only
+through the authorized sender workspace/API. Shared newly finalized PDFs use a
+minimal signing receipt; complete private evidence is unchanged. For older
+shared PDFs without the minimal-receipt marker, ask the sender for a copy through
+its authorized process instead of issuing a bearer download. Existing signed
+bytes are never modified. Apply the migration before deploying the worker/UI.
+
+Transport timeouts for a webhook use the existing bounded retry budget with
+the same logical event ID. No email retry policy changes. Already reconciled
+jobs are not requeued automatically.

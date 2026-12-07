@@ -1719,9 +1719,8 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         assert.equal(publication.matches, true);
         assert.ok(Date.parse(publication.published) >= Date.parse(checkedArchive.manifest!.createdAt));
         await service();
-        const grant: any = await signer("evidence", { transfer: "direct" });
-        assert.ok(grant.data.url.endsWith("?download=bevisarkiv.zip"));
-        assert.equal(grant.data.sha256, await sha256Hex(archive));
+        await assert.rejects(signer("evidence", { transfer: "direct" }), /DOCUMENT_NOT_FOUND/);
+        assert.equal(checkedArchive.manifest?.metadata && (checkedArchive.manifest.metadata as any).receiptProfile,"minimal_v1");
         const finalPath = `/v1/envelopes/${envelope.id}/final`;
         const ranged = await connectedRoute(new Request(`https://api.test${finalPath}`, {
           headers: { Range: "bytes=4-9" },
@@ -1735,8 +1734,7 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         await assert.rejects(connectedRoute(new Request(`https://api.test${finalPath}?transfer=direct`),
           finalPath, client, { actor: b, keyHash: null, organizationId: ob }, {}), /ENVELOPE_NOT_FOUND/);
         assert.equal(issuedGrants, previousGrants);
-        const signerArchive=await signer("evidence");assert.ok(signerArchive instanceof Response);
-        assert.equal(await sha256Hex(new Uint8Array(await (signerArchive as Response).arrayBuffer())),await sha256Hex(archive));
+        await assert.rejects(signer("evidence"), /DOCUMENT_NOT_FOUND/);
         assert.equal(archive[0], 0x50);
         assert.equal(archive[1], 0x4b);
         await db.exec("reset role");
@@ -1744,6 +1742,16 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
         await service();
         const completedView: any = await signer("view");
         assert.ok(Date.parse(completedView.data.downloadUntil) > Date.parse(completedView.data.expiresAt));
+        assert.equal(completedView.data.evidenceDownloadAllowed,false);
+        assert.equal(completedView.data.finalDownloadsAllowed,true);
+        await db.exec("reset role");
+        const priorResult=(await one("select result from al_private.signing_cases where envelope_id=$1",[envelope.id])).result;
+        await db.query("update al_private.signing_cases set result=result #- '{manifest,metadata,receiptProfile}' where envelope_id=$1",[envelope.id]);
+        const oldView:any=await signer("view");
+        assert.equal(oldView.data.finalDownloadsAllowed,false);
+        await assert.rejects(signer("final",{documentId}), /DOCUMENT_NOT_FOUND/);
+        await db.exec("reset role");
+        await db.query("update al_private.signing_cases set result=$2 where envelope_id=$1",[envelope.id,priorResult]);
         const recipientFinal = await signer("final", { documentId });
         assert.ok(recipientFinal instanceof Response);
         assert.equal(
@@ -1906,6 +1914,12 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
       );
       const { processSigningJob } = await import("../apps/worker/signing.ts");
       const { verifyWebhook } = await import("../packages/webhooks/src/index.ts");
+      await db.query("update al_private.signing_outbox set status='running',lease_token=gen_random_uuid(),lease_until=now()-interval '1 minute',attempts=1 where id=$1",[eventDelivery.id]);
+      await service();
+      await db.query("select public.al_signing_worker('claim')");
+      await db.exec("reset role");
+      const webhookRecovery=await one("select status,last_error,lease_token,available_at>now() as deferred from al_private.signing_outbox where id=$1",[eventDelivery.id]);
+      assert.deepEqual(webhookRecovery,{status:"pending",last_error:"WEBHOOK_LEASE_EXPIRED_RETRY",lease_token:null,deferred:true});
       const appliedEvents = new Set<string>();
       for (const attempt of [1,2]) {
         await db.exec("reset role");
@@ -1939,7 +1953,8 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
               body,timestamp:headers["x-avtalslank-timestamp"],signature:headers["x-avtalslank-signature"],
             },"9".repeat(64)),true);
             appliedEvents.add(event.id);
-            return attempt === 1 ? 503 : 204;
+            if (attempt === 1) throw Error("synthetic network timeout");
+            return 204;
           },
         });
       }

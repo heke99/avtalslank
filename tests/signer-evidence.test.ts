@@ -33,3 +33,26 @@ test('receipt embeds and shapes Arabic names while preserving Latin names and th
     await task.destroy();
   }
 });
+
+test('minimal receipt omits email, personnummer and IP without rewriting private evidence', async () => {
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const input = await PDFDocument.create(); input.addPage();
+  const evidence = {name:'Anna Test',personalNumber:'199001010017',ip:'203.0.113.15',signedAt:'2026-12-07T08:00:00Z',signingHash:'a'.repeat(64)};
+  const original = 'f'.repeat(64);
+  const bytes = await appendApprovalReceipt(await input.save(), {
+    envelopeId:'verifikat', documentId:'fullmakt', originalHash:original, snapshotHash:'b'.repeat(64), minimal:true,
+    recipients:[{id:'person',email:'private@example.invalid'}],
+    decisions:[{recipientId:'person',decision:{consentVersion:'1'},evidence}],
+  });
+  const task = getDocument({data:bytes,useSystemFonts:true});
+  try {
+    const pdf = await task.promise;
+    const elements = (await (await pdf.getPage(2)).getTextContent()).items;
+    const text = elements.flatMap(item=>'str' in item ? [item.str] : []).join(' ');
+    assert.ok(text.includes('Anna Test'));
+    assert.ok(text.includes(original));
+    assert.ok(text.includes('2026-12-07T08:00:00Z'));
+    for (const secret of [evidence.ip,evidence.personalNumber,'private@example.invalid']) assert.ok(!text.includes(secret));
+    assert.equal(evidence.ip,'203.0.113.15');
+  } finally { await task.destroy(); }
+});
