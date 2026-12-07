@@ -547,7 +547,9 @@ function SignerSession({ token }: { token: string }) {
                         aria-invalid={identityError === "number" || undefined} aria-describedby={identityError === "number" ? "signer-number-error" : undefined}
                         onChange={e => { setPersonalNumber(e.target.value); if (identityError === "number") setIdentityError(null); }}/></label>
                       {identityError === "number" && <p id="signer-number-error" role="alert">Ange ett giltigt personnummer med tolv siffror.</p>}
-                      <p>Uppgifterna anges av dig och verifieras inte med e-legitimation. Namn och personnummer tas med i det signerade dokumentet och bevisarkivet. Tidpunkt och eventuell vidarebefordrad IP-adress registreras också.</p>
+                      <p>Uppgifterna anges av dig och verifieras inte med e-legitimation. {data.requiresTrustedNetwork
+                        ? "Personnummer och din anslutnings IP-adress sparas i det privata bevisarkivet, inte i signeringsbilagan."
+                        : "Namn och personnummer tas med i signeringsbilagan och bevisarkivet. Tidpunkt och eventuell vidarebefordrad IP-adress registreras också."}</p>
                       {Array.from(fieldsByDocument, ([id, fields]) => {
                         const documentName = data.documents.find(doc => doc.id === id)?.name ?? "Dokument";
                         return <fieldset key={id} className="signer-fields">
