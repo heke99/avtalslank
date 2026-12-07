@@ -364,6 +364,18 @@
         }
       }
     },
+    "/v1/envelopes/{id}/external-delivery": {
+      "post": {
+        "summary": "Freeze a single-recipient case for delivery by the integrator without Avtalslänk emails",
+        "description": "Closed by default. Requires a scoped envelopes:write API key, paid access and enabled organization. Use an unchanged generation and reviewed priceHash. An exact replay with the same API key and Idempotency-Key returns the same still-active link; completed, revoked or expired links are not returned. The URL is a sensitive credential; never log it. The integrator owns invitations, reminders and completion delivery.",
+        "parameters": [
+          {"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}},
+          {"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":8,"maxLength":120}}
+        ],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["generation","priceHash"],"properties":{"generation":{"type":"integer","minimum":1},"priceHash":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}}}},
+        "responses":{"200":{"description":"data contains id, status, snapshotHash, recipientId, expiresAt and signingUrl (URL or null)."},"403":{"description":"Organization is not enabled or key scope is insufficient."},"409":{"description":"Mode, generation or retry conflict."}}
+      }
+    },
     "/v1/envelopes/{id}/cancel": {
       "parameters": [
         {
@@ -1376,7 +1388,7 @@
     },
     "/v1/envelopes/{id}/final": {
       "get": {
-        "summary": "Download completed PDF or evidence ZIP (default)",
+        "summary": "Download completed PDF, evidence ZIP (default), or safe manifest projection with manifest=1",
         "responses": {
           "200": {
             "description": "Authorized result"
@@ -1396,6 +1408,7 @@
         },
         "description": "Supabase verified user or scoped API key (envelopes:read/write as applicable). Customer organization is derived from the API key; organizationId selects an already-authorized organization for user tokens.",
         "parameters": [
+          {"name":"manifest","in":"query","required":false,"schema":{"type":"string","const":"1"},"description":"Return envelopeId, publishedAt, manifest and file IDs/digests without Storage paths."},
           {
             "name": "id",
             "in": "path",

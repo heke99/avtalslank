@@ -9,6 +9,7 @@ export function apiErrorStatus(code: string): number {
         ? 403
         : [
               "VERSION_CONFLICT",
+              "DELIVERY_MODE_CONFLICT",
               "IDEMPOTENCY_CONFLICT",
               "LINK_ALREADY_USED",
               "ALREADY_EXISTS",
