@@ -302,7 +302,11 @@ test("password reset is offered only after verifying a recovery link", async ({ 
     if (!localStorage.getItem(sessionKey)) localStorage.setItem(sessionKey, JSON.stringify(ordinary));
   }, { sessionKey, ordinary });
   await page.route(auth + "/auth/v1/verify", route => route.fulfill({ json: recovery }));
-  await page.route(auth + "/auth/v1/user", route => route.fulfill({ json: user }));
+  let writes = 0;
+  await page.route(auth + "/auth/v1/user", route => {
+    if(route.request().method()==="PUT") writes++;
+    return route.fulfill({json: user});
+  });
   await page.goto("/reset-password");
   await expect(page.getByLabel("Nytt lösenord", { exact: true })).toHaveCount(0);
   await page.goto("/auth/confirm#token_hash=" + "b".repeat(64) + "&type=recovery");
@@ -310,6 +314,16 @@ test("password reset is offered only after verifying a recovery link", async ({ 
   await expect(page.getByLabel("Nytt lösenord", { exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByLabel("Nytt lösenord", { exact: true })).toBeVisible();
+  await page.getByLabel("Nytt lösenord", { exact: true }).fill("synthetic-example-A");
+  await page.getByLabel("Bekräfta lösenord", { exact: true }).fill("synthetic-example-B");
+  await page.getByRole("button",{name:"Spara nytt lösenord"}).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  expect(writes).toBe(0);
+  await page.getByLabel("Bekräfta lösenord", { exact: true }).fill("synthetic-example-A");
+  await page.getByRole("button",{name:"Spara nytt lösenord"}).click();
+  await expect(page.getByText("Lösenordet är uppdaterat.",{exact:true})).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(writes).toBe(1);
 });
 
 test("price page omits an empty package table", async ({ page }) => {

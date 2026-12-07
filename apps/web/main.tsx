@@ -526,7 +526,7 @@ function App() {
   if(publicPaths.includes(publicPath as typeof publicPaths[number]) && (publicPath!=="/"||!session)) return <PublicSite path={publicPath} requestedVersion={new URLSearchParams(location.search).get("version")}/>;
   if (publicPath === "/auth/confirm")return <AuthConfirmation/>;
   if (publicPath === "/reset-password")
-    return <PasswordReset session={session} onError={notify} notice={notice} />;
+    return <PasswordReset session={session} notice={notice} />;
   if (location.pathname.startsWith("/join")) return <JoinInvitation session={session}><Auth/></JoinInvitation>;
   if (!session) return <Auth />;
   if(publicPath==="/admin")return <PlatformAdmin/>;
@@ -1181,23 +1181,25 @@ function Modal({
 }
 function PasswordReset({
   session,
-  onError,
   notice,
 }: {
   session: Session | null;
-  onError: (e: unknown) => void;
   notice: string;
 }) {
   const [busy, setBusy] = useState(false),
-    [done, setDone] = useState(false);
+    [done, setDone] = useState(false),
+    [attempted, setAttempted] = useState(false),
+    [formError, setFormError] = useState("");
+  const inFlight = useRef(false);
+  const alert = done ? "" : attempted ? formError : notice;
   return (
     <div className="center-screen">
       <Brand />
       <section className="modal">
         <h1>Nytt lösenord</h1>
-        {notice && (
+        {alert && (
           <div className="alert" role="alert">
-            {notice}
+            {alert}
           </div>
         )}
         {done ? (
@@ -1216,12 +1218,15 @@ function PasswordReset({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!isRecoverySession(session)) return;
+              if (inFlight.current || !isRecoverySession(session)) return;
+              setAttempted(true);
               const f = new FormData(e.currentTarget);
               if (f.get("password") !== f.get("confirm")) {
-                onError(new Error("PASSWORD_MISMATCH"));
+                setFormError(displayError(new Error("PASSWORD_MISMATCH")));
                 return;
               }
+              inFlight.current = true;
+              setFormError("");
               setBusy(true);
               try {
                 const { error } = await supabase.auth.updateUser({
@@ -1231,8 +1236,9 @@ function PasswordReset({
                 forgetRecoverySession();
                 setDone(true);
               } catch (error) {
-                onError(error);
+                setFormError(displayError(error));
               } finally {
+                inFlight.current = false;
                 setBusy(false);
               }
             }}

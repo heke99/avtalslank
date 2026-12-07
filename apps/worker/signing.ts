@@ -213,29 +213,30 @@ export async function processSigningJob(
       endpoint.secret,
       Math.floor(Date.now() / 1000),
     );
+    let status: number;
     try {
-      const status = await transports.postWebhook(endpoint.url, signed.body, {
+      status = await transports.postWebhook(endpoint.url, signed.body, {
         "x-avtalslank-event-id": job.payload.event.id,
         "x-avtalslank-timestamp": signed.timestamp,
         "x-avtalslank-signature": signed.signature,
       });
-      return finish(
-        status >= 200 && status < 300
-          ? { status: "completed" }
-          : {
-              ...retryDelivery(
-                job.attempts,
-                status === 429 || status >= 500 ? "temporary" : "permanent",
-                Date.now(),
-              ),
-              error: `WEBHOOK_HTTP_${status}`,
-            },
-      );
     } catch {
-      return finish({ status: "reconcile", error: "WEBHOOK_OUTCOME_UNKNOWN" });
+      // Webhook receivers deduplicate this stable event ID. The next attempt
+      // generates a new signature but no new event. Email is not replayed here.
+      return finish({
+        ...retryDelivery(job.attempts,"temporary",Date.now()),
+        error:"WEBHOOK_TRANSPORT_UNCONFIRMED",
+      });
     }
+    return finish(
+      status >= 200 && status < 300
+        ? {status:"completed"}
+        : {...retryDelivery(job.attempts,status===429||status>=500?"temporary":"permanent",Date.now()),
+          error:`WEBHOOK_HTTP_${status}`},
+    );
   }
   if (job.kind === "finalize") {
+    const minimalReceipt = snapshot.recipients.length > 1;
     const values: Record<string, string> = {};
     for (const d of decisions) Object.assign(values, d.decision.values);
     const spool = await createEvidenceSpool();
@@ -268,7 +269,7 @@ export async function processSigningJob(
           values,
           document.id,
         );
-        const finalBytes = await appendApprovalReceipt(rendered.bytes,{envelopeId:job.envelope_id,documentId:document.id,originalHash:document.sha256,snapshotHash,recipients:snapshot.recipients,decisions});
+        const finalBytes = await appendApprovalReceipt(rendered.bytes,{envelopeId:job.envelope_id,documentId:document.id,originalHash:document.sha256,snapshotHash,recipients:snapshot.recipients,decisions,minimal:minimalReceipt});
         await spool.add(`original/${document.id}.pdf`, bytes, "application/pdf");
         const sha256 = await spool.add(`final/${document.id}.pdf`, finalBytes, "application/pdf");
         await store(document.id, finalBytes, "application/pdf", sha256, signedDocumentName(document.id, snapshot.documents));
@@ -309,6 +310,7 @@ export async function processSigningJob(
         }, null, 2)), "application/json");
       const { archive, sha256, manifest } = await spool.finish(job.envelope_id, {
         snapshotHash, method: "email_approval", queuedAt: job.created_at,
+        ...(minimalReceipt ? {receiptProfile:"minimal_v1"} : {}),
       });
       await store("evidence", archive, "application/zip", sha256);
       return await finish({ status: "completed", result: { files: result, manifest } });

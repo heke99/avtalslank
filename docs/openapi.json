@@ -2208,8 +2208,8 @@
     },
     "/v1/signer/evidence": {
       "post": {
-        "summary": "Download the completed case evidence ZIP using an unexpired signed recipient link",
-        "description": "Streams the private ZIP by default. Range requests may return a partial response. Use transfer=direct in the JSON body to request a short-lived URL for a native download. The stored SHA-256 covers the complete archive.",
+        "summary": "Download completed evidence for a single-recipient case using an unexpired signed recipient link",
+        "description": "Streams the private ZIP for a single-recipient case. Sender workspace/API only for multi-recipient case evidence. Range requests may return a partial response. Use transfer=direct in the JSON body to request a short-lived URL for a native download. The stored SHA-256 covers the complete archive.",
         "security": [],
         "parameters": [
           {

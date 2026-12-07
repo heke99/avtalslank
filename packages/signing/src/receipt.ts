@@ -25,7 +25,7 @@ function fontCatalog() {
   })).then(groups => groups.flat());
 }
 
-export async function appendApprovalReceipt(bytes:Uint8Array, context:{envelopeId:string;documentId:string;originalHash:string;snapshotHash:string;recipients:any[];decisions:any[]}) {
+export async function appendApprovalReceipt(bytes:Uint8Array, context:{envelopeId:string;documentId:string;originalHash:string;snapshotHash:string;recipients:any[];decisions:any[];minimal?:boolean}) {
   const pdf=await PDFDocument.load(bytes);
   pdf.registerFontkit(fontkit);
   const standard=await pdf.embedFont(StandardFonts.Helvetica);
@@ -111,10 +111,15 @@ export async function appendApprovalReceipt(bytes:Uint8Array, context:{envelopeI
   for(const d of context.decisions){
     const r=context.recipients.find(r=>r.id===d.recipientId),ev=d.evidence;
     for(const row of [
-      `Namn: ${ev?.name??r?.name??'Ej registrerat'}`,`Personnummer: ${ev?.personalNumber??'Ej insamlat vid denna signering'}`,
-      `E-post: ${r?.email??'Ej registrerad'}`,`Tidpunkt (UTC): ${ev?.signedAt??d.consumedAt}`,
-      `Signeringshash (SHA-256): ${ev?.signingHash??'Ej skapad i tidigare version'}`,`IP-adress: ${ev?.ip??'Ej tillgänglig'}`,
-      `IP-källa: ${ev?.ipSource==='forwarded_unverified'?'vidarebefordrad header, ej oberoende verifierad':'ej registrerad'}`,
+      `Namn: ${ev?.name??r?.name??'Ej registrerat'}`,
+      ...(context.minimal ? [] : [
+        `Personnummer: ${ev?.personalNumber??'Ej insamlat vid denna signering'}`,
+        `E-post: ${r?.email??'Ej registrerad'}`,
+        `IP-adress: ${ev?.ip??'Ej tillgänglig'}`,
+        `IP-källa: ${ev?.ipSource==='forwarded_unverified'?'vidarebefordrad header, ej oberoende verifierad':'ej registrerad'}`,
+      ]),
+      `Tidpunkt (UTC): ${ev?.signedAt??d.consumedAt}`,
+      `Signeringshash (SHA-256): ${ev?.signingHash??'Ej skapad i tidigare version'}`,
       `Samtyckesversion: ${d.decision.consentVersion}`,''
     ])await line(row);
   }
