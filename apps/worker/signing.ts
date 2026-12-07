@@ -106,7 +106,7 @@ export async function processSigningJob(
   work: any,
   transports = { fetch: globalThis.fetch, postWebhook },
 ) {
-  const { job, snapshot, snapshotHash, expiresAt, decisions, senderName } = work;
+  const { job, snapshot, snapshotHash, expiresAt, decisions, senderName, integratorOwnedMail } = work;
   const finish = (payload: unknown) =>
     rpc(db, "al_signing_worker", {
       p_action: "finish",
@@ -268,7 +268,7 @@ export async function processSigningJob(
           values,
           document.id,
         );
-        const finalBytes = await appendApprovalReceipt(rendered.bytes,{envelopeId:job.envelope_id,documentId:document.id,originalHash:document.sha256,snapshotHash,recipients:snapshot.recipients,decisions});
+        const finalBytes = await appendApprovalReceipt(rendered.bytes,{envelopeId:job.envelope_id,documentId:document.id,originalHash:document.sha256,snapshotHash,recipients:snapshot.recipients,decisions,minimal:integratorOwnedMail===true});
         await spool.add(`original/${document.id}.pdf`, bytes, "application/pdf");
         const sha256 = await spool.add(`final/${document.id}.pdf`, finalBytes, "application/pdf");
         await store(document.id, finalBytes, "application/pdf", sha256, signedDocumentName(document.id, snapshot.documents));
@@ -309,6 +309,7 @@ export async function processSigningJob(
         }, null, 2)), "application/json");
       const { archive, sha256, manifest } = await spool.finish(job.envelope_id, {
         snapshotHash, method: "email_approval", queuedAt: job.created_at,
+        ...(integratorOwnedMail===true ? {receiptProfile:"minimal_v1"} : {}),
       });
       await store("evidence", archive, "application/zip", sha256);
       return await finish({ status: "completed", result: { files: result, manifest } });

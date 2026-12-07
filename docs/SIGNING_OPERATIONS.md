@@ -36,3 +36,36 @@ No service credential can be replaced by a publishable key. Do not use Gridex/Fl
 ## Backups and limitations
 
 Database backup does not include Storage file bytes. Protect private original/final buckets separately. Before restoring, reconcile already-sent effects and preserve later token revocations, consumed decisions and membership changes. Archive cleanup/retention, real provider-delivery event ingestion, independent timestamping/sealing and BankID/Freja remain separate work. No prices, charges or payment provider are activated.
+
+## Integrator-owned mail (staging candidate)
+
+The dedicated `external-delivery` request is disabled until the organization has
+an explicit entry in the private allowlist and the Edge has a canonical HTTPS
+`EXTERNAL_SIGNING_ORIGIN`. No organizations are enrolled by migration. Use a
+dedicated scoped API key and one recipient. Scanning, frozen quote, paid API
+entitlement, signing capability and heartbeat still apply. The mode cannot be
+applied to an already-sent normal case. Use the original key and persisted
+Idempotency-Key for replay. Do not retry with a new key after an uncertain send;
+reconcile the original case first. Keep the link out of logs and analytics.
+The integrator sends invitations, reminders and completion mail; this mode
+suppresses Avtalslänk mail but not finalization and webhooks.
+
+The external delivery mode is not evidence that BankID or trusted IP evidence
+is available. Existing email-approval evidence is unchanged. Do not activate
+customer traffic until the relying application's identity, IP and privacy
+requirements have been qualified.
+
+Apply the migration and deploy the compatible PDF worker before enrolling an
+organization. External deliveries append a minimal receipt to each PDF; the
+full decisions remain in the private evidence package. The database refuses to
+publish an external case result that lacks the minimal receipt profile.
+
+External acceptance now requires a short-lived network receipt. Configure a
+dedicated `SIGNING_NETWORK_SECRET` on Vercel and Supabase Edge (not the link
+secret), the identical canonical `EXTERNAL_SIGNING_ORIGIN`, and the approved
+`SIGNING_NETWORK_EDGE_BASE` on Vercel. Use the named Vercel ingress directly.
+The serverless relay uses Vercel's request IP, never the incoming proof header;
+the Edge accepts only a MAC for the exact decision bytes and a current time.
+Test this on the actual staged domain including a forged forwarded header,
+then compare the observed connection IP before enrollment. An IP observation
+is not signer identity or a BankID signature. Evidence stays in the private ZIP.

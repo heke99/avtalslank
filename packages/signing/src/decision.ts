@@ -7,3 +7,10 @@ export function signingDecisionFits(decision: unknown): boolean {
   const encoded = JSON.stringify(decision);
   return encoded !== undefined && new TextEncoder().encode(encoded).length <= maxSigningDecisionBytes;
 }
+
+// The server requires trusted network proof for an approval, not a refusal.
+// Keep the refusal available when the dedicated relay is unavailable.
+export function requiresSigningNetworkRelay(required: boolean | undefined, decision: unknown): boolean {
+  return required === true && typeof decision === "object" && decision !== null &&
+    "intent" in decision && decision.intent === "approve";
+}

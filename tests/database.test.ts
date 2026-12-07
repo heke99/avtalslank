@@ -3105,5 +3105,163 @@ test("real PostgreSQL: isolated organizations, guarded commands, private uploads
     await assert.rejects(connectedRoute(request, path, client, { actor: b, keyHash: null, organizationId: ob },
       { generation: updated.data.generation, title: "Other workspace" }), /ENVELOPE_NOT_FOUND/);
   });
+  await t.test("external delivery is tenant opt-in, non-mailing and exactly replayable", async () => {
+    const { connectedRoute, publicSigning } = await import("../supabase/functions/avtalslank-api/connected.ts");
+    const { processSigningJob } = await import("../apps/worker/signing.ts");
+    const { PDFDocument } = await import("pdf-lib");
+    const objects=new Map<string,Uint8Array>();
+    const originals=new Map<string,string>();
+    await actor(a);
+    const pilot=(await one("select public.al_create_organization('External delivery pilot') id")).id;
+    const id=(await one("select public.al_save_draft($1,'OPS-owned delivery') data",[pilot])).data.id;
+    const recipient = (await one("select public.al_add_recipient($1,$2,'Synthetic Customer','customer@example.invalid','email_approval',1) data",[pilot,id])).data.id;
+    const [readKey,writeKey,foreignKey] = await Promise.all(["external read","external write","other integration"].map(sha256Hex));
+    await db.query("select public.al_issue_api_key($1,'External read','al_live_07819512',$2,array['envelopes:read'])",[pilot,readKey]);
+    await db.query("select public.al_issue_api_key($1,'External write','al_live_07819513',$2,array['envelopes:read','envelopes:write'])",[pilot,writeKey]);
+    await actor(b);
+    await db.query("select public.al_issue_api_key($1,'Other delivery','al_live_07819511',$2,array['envelopes:read','envelopes:write'])",[ob,foreignKey]);
+    await db.exec("reset role");
+    await db.query("insert into al_private.api_entitlements(organization_id,model,paid_until,payment_reference) values($1,'subscription',now()+interval '1 day','external-fixture')",[pilot]);
+    await db.query("insert into al_private.payment_receipts(reference,organization_id,paid_until,recorded_by) values('external-fixture',$1,now()+interval '1 day',$2)",[pilot,a]);
+    await db.query("insert into al_private.document_tariffs(organization_id,version,document_ore,included_signers,extra_signer_ore) values($1,1,0,1,0)",[pilot]);
+    const oldDeno = (globalThis as any).Deno;
+    const secret = "b".repeat(64), networkSecret = "a".repeat(64);
+    (globalThis as any).Deno = {env: {get: (k: string) => k === "SIGNING_LINK_SECRET" ? secret :
+      k === "EXTERNAL_SIGNING_ORIGIN" ? "https://avtalslank.test" : k === "SIGNING_NETWORK_SECRET" ? networkSecret : undefined}};
+    try {
+      await service();
+      for (const name of ["avtal.pdf","fullmakt.pdf"]) {
+        const document = crypto.randomUUID();
+        await db.exec("reset role");
+        await db.query("insert into storage.objects(bucket_id,name) values('al-documents',$1)",[`${pilot}/${id}/${document}.pdf`]);
+        await service();
+        const pdf=await PDFDocument.create(); pdf.addPage();
+        const bytes=await pdf.save(),digest=await sha256Hex(bytes);
+        objects.set(`al-documents/${pilot}/${id}/${document}.pdf`,bytes);
+        originals.set(document,digest);
+        await flow(id,"register_document",{id:document,name,sha256:digest,byteSize:bytes.length},pilot);
+        await db.exec("reset role");
+        await db.query("update public.al_documents set status='ready',page_count=1 where id=$1",[document]);
+      }
+      const client: any = {rpc: async (name: string,args: Record<string, unknown>) => {
+        try {
+          await service();
+          const keys=Object.keys(args);
+          const sql=`select public.${name}(${keys.map((k,i)=>`${k} => $${i+1}`).join(",")}) data`;
+          return {data:(await one(sql,Object.values(args))).data,error:null};
+        } catch(error) { return {data:null,error}; }
+      }, storage: {from: (bucket:string) => ({
+        download: async (path:string) => ({data:new Blob([new Uint8Array(objects.get(bucket+"/"+path)!)]),error:null}),
+        upload: async (path:string,data:Uint8Array|Blob) => {
+          objects.set(bucket+"/"+path,data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data);
+          await db.exec("reset role");
+          await db.query("insert into storage.objects(bucket_id,name) values($1,$2)",[bucket,path]);
+          await service();
+          return {data:{path},error:null};
+        },
+      })}};
+      await service();
+      const quote=(await one("select public.al_document_quote(null,$1,null,$2) data",[writeKey,id])).data;
+      const path=`/v1/envelopes/${id}/external-delivery`;
+      const payload={generation:quote.generation,priceHash:quote.hash};
+      const route=(keyHash: string|null=writeKey, requestKey="fixture-external-send", intent=payload) =>
+        connectedRoute(new Request(`https://api.test${path}`,{method:"POST",headers:{"Idempotency-Key":requestKey}}),
+          path,client,{actor:keyHash?null:a,keyHash,organizationId:keyHash?null:pilot},intent);
+      await assert.rejects(route(null),/ACCESS_DENIED/);
+      await assert.rejects(route(readKey),/SCOPE_DENIED/);
+      await assert.rejects(route(foreignKey),/ENVELOPE_NOT_FOUND/);
+      await assert.rejects(route(),/ACCESS_DENIED/);
+      await db.exec("reset role");
+      await db.query("insert into al_private.external_signing_delivery_orgs values($1)",[pilot]);
+      await service();
+      await db.query("select public.al_signing_worker('heartbeat',null,null,$1)",[{ready:true,keyFingerprint:await sha256Hex(secret)}]);
+      await assert.rejects(route(writeKey,"fixture-external-send",{...payload,priceHash:"f".repeat(64)}),/PRICE_CHANGED/);
+      const response=await route();
+      assert.ok(response instanceof Response);
+      assert.equal(response.headers.get("cache-control"),"no-store");
+      const {data: opened}=await response.json();
+      assert.equal(opened.recipientId,recipient);
+      assert.match(opened.signingUrl,/^https:\/\/avtalslank\.test\/s\/#token=[0-9a-f]{64}$/);
+      assert.ok(!JSON.stringify(opened).includes("tokenHash"));
+      const retry=await route();
+      assert.ok(retry instanceof Response);
+      assert.deepEqual((await retry.json()).data,opened);
+      await assert.rejects(route(writeKey,"another-external-send"),/IDEMPOTENCY_CONFLICT/);
+      await db.exec("reset role");
+      const tokens=await one("select count(*)::int n from al_private.signing_links where envelope_id=$1",[id]);
+      assert.equal(tokens.n,1);
+      const token=new URL(opened.signingUrl).hash.slice(7);
+      const viewPath="/v1/signer/view";
+      const callSigner=(path:string,body:Record<string,unknown>)=>
+        publicSigning(new Request(`https://api.test${path}`,{method:"POST",body:JSON.stringify({token,...body})}),path,client);
+      const view:any=await callSigner(viewPath,{});
+      assert.equal(view.data.documents.length,2);
+      assert.equal(view.data.requiresTrustedNetwork,true);
+      const decision = {decision:{intent:"approve",documentSetHash:view.data.snapshotHash,
+        consentVersion:"email-approval-v1",consent:true,values:{},identity:{name:"Synthetic Customer",personalNumber:"199001010017"}}};
+      await assert.rejects(callSigner("/v1/signer/decide",decision),/SIGNING_NETWORK_REQUIRED/);
+      const {signingDecisionRelay}=await import("../api/signing-decision.ts");
+      const relay=signingDecisionRelay({secret:networkSecret,origin:"https://avtalslank.test",vercel:true,
+        edgeBase:"https://edge.example.invalid/functions/v1/avtalslank-api"},async(input,init)=>{
+          const result=await publicSigning(new Request(input,init),"/v1/signer/decide",client);
+          assert.ok(result && !(result instanceof Response));
+          return Response.json(result);
+        });
+      const relayed=await relay(new Request("https://avtalslank.test/api/signing-decision",{method:"POST",
+        headers:{"content-type":"application/json","origin":"https://avtalslank.test",
+          "x-vercel-forwarded-for":"203.0.113.15","x-forwarded-for":"192.0.2.9",
+          "x-avtalslank-network-receipt":"untrusted"},
+        body:JSON.stringify({token,...decision})}));
+      assert.equal(relayed.status,200);
+      const signed=await relayed.json();
+      await db.exec("reset role");
+      const proof=(await one("select signer_evidence as evidence from al_private.signing_links where envelope_id=$1",[id])).evidence;
+      assert.equal(proof.ip,"203.0.113.15");
+      assert.equal(proof.ipSource,"trusted_edge");
+      assert.equal(proof.identityAssurance,"self_declared");
+      assert.ok(proof.ipObservedAt);
+      assert.equal(signed.data.envelopeStatus,"finalizing");
+      const after=await route();
+      assert.ok(after instanceof Response);
+      assert.equal((await after.json()).data.signingUrl,null);
+      await db.exec("reset role");
+      await db.query("update al_private.signing_outbox set status='cancelled' where status='pending' and envelope_id<>$1",[id]);
+      const claimed=(await client.rpc("al_signing_worker",{p_action:"claim"})).data;
+      assert.equal(claimed.job.envelope_id,id);
+      assert.equal(claimed.job.kind,"finalize");
+      assert.equal(claimed.integratorOwnedMail,true);
+      // The exact same job must not be publishable by an older worker.
+      await assert.rejects(processSigningJob(client,{} as any,{...claimed,integratorOwnedMail:undefined}),/EXTERNAL_MINIMAL_RECEIPT_REQUIRED/);
+      // Reassign a new lease in the test after the rejected worker result so
+      // the actual worker never conflicts with the failed attempt's files.
+      await db.exec("reset role");
+      await db.query("update al_private.signing_outbox set lease_until=now()-interval '1 second' where id=$1",[claimed.job.id]);
+      const retried=(await client.rpc("al_signing_worker",{p_action:"claim"})).data;
+      assert.equal(retried.job.id,claimed.job.id);
+      await processSigningJob(client,{} as any,retried);
+      const finalPath=`/v1/envelopes/${id}/final`;
+      const readFinal=(query:string)=>connectedRoute(new Request(`https://api.test${finalPath}${query}`),
+        finalPath,client,{actor:null,keyHash:readKey,organizationId:null},{});
+      const final:any=await readFinal("?manifest=1");
+      assert.equal(final.data.envelopeId,id);
+      assert.equal(final.data.manifest.metadata.snapshotHash,opened.snapshotHash);
+      assert.equal(final.data.manifest.metadata.receiptProfile,"minimal_v1");
+      assert.equal(final.data.files.length,3);
+      assert.ok(!JSON.stringify(final.data).includes("storage_path"));
+      for(const [doc,digest] of originals){
+        const projection=final.data.manifest.entries.find((entry:any)=>entry.path===`original/${doc}.pdf`);
+        assert.equal(projection.sha256,digest);
+        const pdf=await readFinal(`?documentId=${doc}`);
+        assert.ok(pdf instanceof Response);
+        const actual=await sha256Hex(new Uint8Array(await pdf.arrayBuffer()));
+        assert.equal(actual,pdf.headers.get("X-Content-SHA256"));
+        assert.equal(actual,final.data.files.find((file:any)=>file.documentId===doc).sha256);
+      }
+      await db.exec("reset role");
+      const jobs=await db.query<{kind:string,status:string}>("select kind,status from al_private.signing_outbox where envelope_id=$1",[id]);
+      assert.ok(jobs.rows.some(j=>j.kind==="finalize"&&j.status==="completed"));
+      assert.ok(!jobs.rows.some(j=>j.kind==="invitation"||j.kind==="completion"));
+    } finally { (globalThis as any).Deno=oldDeno; }
+  });
   await db.close();
 });
