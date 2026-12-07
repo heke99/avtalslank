@@ -4202,26 +4202,35 @@ test("usage ignores an old month response and keeps confirmed counts after a fai
   await expect(panel).toContainText("Färdiga avtal7");
 });
 
-test("external recipient sends its decision to the same-origin signing relay",async({page})=>{
-  let direct=0
-  let relay:unknown
-  await page.route("**/v1/signer/view",route=>route.fulfill({json:{data:{
-    title:"Avtal från OPS",status:"sent",snapshotHash:"a".repeat(64),expiresAt:"2099-01-01",
-    recipient:{id:editorRecipientId,name:"Anna",method:"email_approval",status:"pending"},fields:[],documents:[],
-    requiresTrustedNetwork:true,
-  }}}))
-  await page.route("**/v1/signer/decide",route=>{
-    direct++
-    return route.fulfill({status:403})
+for (const intent of ["approve","decline"] as const) {
+  test(`external recipient can ${intent} through the correct signing endpoint`,async({page})=>{
+    const decisions: Array<{endpoint: string; intent: string}> = []
+    await page.route("**/v1/signer/view",route=>route.fulfill({json:{data:{
+      title:"Avtal från OPS",status:"sent",snapshotHash:"a".repeat(64),expiresAt:"2099-01-01",
+      recipient:{id:editorRecipientId,name:"Anna",method:"email_approval",status:"pending"},fields:[],documents:[],
+      requiresTrustedNetwork:true,
+    }}}))
+    await page.route("**/v1/signer/decide",route=>{
+      decisions.push({endpoint:"direct",intent:route.request().postDataJSON().decision.intent})
+      return route.fulfill({json:{data:{status:"declined",envelopeStatus:"declined"}}})
+    })
+    await page.route("**/api/signing-decision",route=>{
+      decisions.push({endpoint:"relay",intent:route.request().postDataJSON().decision.intent})
+      if(intent==="decline") return route.fulfill({status:503})
+      return route.fulfill({json:{data:{status:"signed",envelopeStatus:"finalizing"}}})
+    })
+    await page.goto("/s/#token="+"a".repeat(64))
+    if (intent==="approve") {
+      await page.getByLabel("Fullständigt namn *",{exact:true}).fill("Anna Andersson")
+      await page.getByLabel("Personnummer (ÅÅÅÅMMDDNNNN) *",{exact:true}).fill("19900101-0017")
+      await page.getByRole("checkbox").check()
+      await page.getByRole("button",{name:"Godkänn avtal",exact:true}).click()
+      await expect.poll(()=>decisions).toEqual([{endpoint:"relay",intent}])
+    } else {
+      await page.getByRole("button",{name:"Neka avtalet",exact:true}).click()
+      await page.getByRole("button",{name:"Bekräfta att jag nekar avtalet"}).click()
+      await expect(page.getByRole("heading",{name:"Du har nekat avtalet."})).toBeVisible()
+      expect(decisions).toEqual([{endpoint:"direct",intent}])
+    }
   })
-  await page.route("**/api/signing-decision",route=>{
-    relay=route.request().postDataJSON().decision
-    return route.fulfill({json:{data:{status:"declined",envelopeStatus:"declined"}}})
-  })
-  await page.goto("/s/#token="+"a".repeat(64))
-  await page.getByRole("button",{name:"Neka avtalet",exact:true}).click()
-  await page.getByRole("button",{name:"Bekräfta att jag nekar avtalet"}).click()
-  await expect(page.getByRole("heading",{name:"Du har nekat avtalet."})).toBeVisible()
-  expect(relay).toMatchObject({intent:"decline"})
-  expect(direct).toBe(0)
-})
+}

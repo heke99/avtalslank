@@ -3,6 +3,15 @@ import assert from 'node:assert/strict'
 import {makeNetworkReceipt,readNetworkReceipt} from '../packages/signing/src/network-receipt.ts'
 import {signingDecisionRelay} from '../api/signing-decision.ts'
 
+import {requiresSigningNetworkRelay} from '../packages/signing/src/decision.ts'
+
+test('only an external approval depends on the network relay',()=>{
+ assert.equal(requiresSigningNetworkRelay(true,{intent:'approve'}),true)
+ assert.equal(requiresSigningNetworkRelay(true,{intent:'decline'}),false)
+ assert.equal(requiresSigningNetworkRelay(undefined,{intent:'approve'}),false)
+ assert.equal(requiresSigningNetworkRelay(true,null),false)
+})
+
 const key='1'.repeat(64)
 const bytes=new TextEncoder().encode('{"token":"synthetic"}')
 test('proof binds exact request bytes, key and bounded time',async()=>{

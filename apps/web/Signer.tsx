@@ -1,6 +1,6 @@
 import { PdfFieldPage, type PageGeometry } from "./PdfFieldPage";
 import { signedDocumentName } from "../../packages/signing/src/download-name";
-import {signingDecisionFits} from "../../packages/signing/src/decision";
+import {requiresSigningNetworkRelay, signingDecisionFits} from "../../packages/signing/src/decision";
 import { normalizePersonalNumber } from "../../packages/signing/src/identity";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiUrl, friendlyError, startEvidenceDownload } from "./client";
@@ -86,7 +86,7 @@ function SignerSession({ token }: { token: string }) {
     try {
       let incoming: Response;
       try {
-        const endpoint = action === "decide" && latestView.current?.requiresTrustedNetwork
+        const endpoint = action === "decide" && requiresSigningNetworkRelay(latestView.current?.requiresTrustedNetwork, body.decision)
           ? "/api/signing-decision" : apiUrl + "/v1/signer/" + action;
         incoming = await fetch(endpoint, {
           method: "POST",
